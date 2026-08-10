@@ -7,6 +7,10 @@ const TMP_NAME = "push-wake-state.json.tmp";
 
 export type PushWakeAttentionSeenState = {
 	sessions: Record<string, "waiting" | "failed">;
+	// Last real ping per worktree+state (re-arm suppression). Optional: files
+	// written before the field existed load fine and simply carry no
+	// suppression history.
+	fired?: Record<string, Partial<Record<"waiting" | "failed", number>>>;
 };
 
 // Composite watcher state (child spec §2). Each namespace is independently
@@ -51,13 +55,34 @@ function isLegacyV1(v: unknown): v is PushWakeSeenState {
 	);
 }
 
+function isFiredMap(
+	v: unknown,
+): v is NonNullable<PushWakeAttentionSeenState["fired"]> {
+	if (!isPlainRecord(v)) return false;
+	return Object.values(v).every(
+		(stamps) =>
+			isPlainRecord(stamps) &&
+			Object.entries(stamps).every(
+				([state, at]) =>
+					(state === "waiting" || state === "failed") && typeof at === "number",
+			),
+	);
+}
+
 function isAttentionNamespace(v: unknown): v is PushWakeAttentionSeenState {
 	if (!isPlainRecord(v)) return false;
 	const sessions = (v as unknown as PushWakeAttentionSeenState).sessions;
 	if (!isPlainRecord(sessions)) return false;
-	return Object.values(sessions).every(
-		(s) => s === "waiting" || s === "failed",
-	);
+	if (
+		!Object.values(sessions).every((s) => s === "waiting" || s === "failed")
+	) {
+		return false;
+	}
+	// `fired` is optional (absent in pre-suppression files); when present it
+	// must be well-formed, else the whole file falls to the null baseline —
+	// the required fail-direction (records silently, never re-pings).
+	const fired = (v as unknown as PushWakeAttentionSeenState).fired;
+	return fired === undefined || isFiredMap(fired);
 }
 
 function isV2(v: unknown): v is PushWakeWatcherStateV2 {

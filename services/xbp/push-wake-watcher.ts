@@ -94,7 +94,7 @@ export function createPushWakeWatcher(deps: {
 			} =
 				report === null
 					? { events: [], next: attentionSeen }
-					: detectAttentionEvents(attentionSeen, report.sessions);
+					: detectAttentionEvents(attentionSeen, report.sessions, now());
 
 			const whisperEvents = whisperPass.events;
 			const attentionEvents = attentionPass.events;

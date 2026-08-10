@@ -131,6 +131,56 @@ describe("PushWakeStateStore v2", () => {
 		}
 	});
 
+	it("round-trips an attention namespace with fired stamps (re-arm suppression)", () => {
+		const withFired: PushWakeWatcherStateV2 = {
+			version: 2,
+			whisper: null,
+			attention: {
+				sessions: { "wt-1": "waiting" },
+				fired: { "wt-1": { waiting: 1000 }, "wt-2": { failed: 2000 } },
+			},
+			lastPingAt: null,
+		};
+		expect(new PushWakeStateStore({ dir }).save(withFired)).toBe(true);
+		expect(new PushWakeStateStore({ dir }).load()).toEqual(withFired);
+	});
+
+	it("loads a pre-fired attention namespace (fired absent) unchanged", () => {
+		writeFileSync(
+			join(dir, "push-wake-state.json"),
+			JSON.stringify({
+				version: 2,
+				whisper: null,
+				attention: { sessions: { "wt-1": "failed" } },
+				lastPingAt: null,
+			}),
+		);
+		expect(new PushWakeStateStore({ dir }).load()?.attention).toEqual({
+			sessions: { "wt-1": "failed" },
+		});
+	});
+
+	it("rejects malformed fired shapes (falls to null baseline)", () => {
+		const invalidFired = [
+			{ "wt-1": { waiting: "soon" } }, // non-number stamp
+			{ "wt-1": { sleeping: 1000 } }, // unknown state key
+			{ "wt-1": [1000] }, // array-shaped stamps
+			["wt-1"], // array-shaped map
+		];
+		for (const fired of invalidFired) {
+			writeFileSync(
+				join(dir, "push-wake-state.json"),
+				JSON.stringify({
+					version: 2,
+					whisper: null,
+					attention: { sessions: {}, fired },
+					lastPingAt: null,
+				}),
+			);
+			expect(new PushWakeStateStore({ dir }).load()).toBeNull();
+		}
+	});
+
 	it("save writes tmp then renames (atomic order) and returns true", () => {
 		const calls: string[] = [];
 		const store = new PushWakeStateStore({

@@ -162,6 +162,9 @@ describe("push-wake watcher", () => {
 		expect(h.audits.map((a) => a.outcome)).toEqual(["suppressed-connected"]);
 		expect(h.store.load()?.attention).toEqual({
 			sessions: { "wt-1": "waiting" },
+			// Consumed transitions stamp the re-arm window at detection time,
+			// outcome-independent — same doctrine as lastPingAt-less consumption.
+			fired: { "wt-1": { waiting: 1_000_000 } },
 		});
 		expect(h.store.load()?.lastPingAt).toBeNull(); // suppression never advances it
 		await h.watcher.tick(); // tick 2: unchanged input
@@ -196,6 +199,7 @@ describe("push-wake watcher", () => {
 		expect(h.audits.map((a) => a.outcome)).toEqual(["no-token"]);
 		expect(h.store.load()?.attention).toEqual({
 			sessions: { "wt-1": "waiting" },
+			fired: { "wt-1": { waiting: 1_000_000 } },
 		});
 		expect(h.store.load()?.lastPingAt).toBeNull();
 		await h.watcher.tick();
@@ -301,6 +305,7 @@ describe("push-wake watcher", () => {
 		// The baseline is durable — restart continuity depends on it.
 		expect(h.store.load()?.attention).toEqual({
 			sessions: { "wt-1": "waiting" },
+			fired: {}, // baseline records without firing → no re-arm stamps
 		});
 		h.report = { sessions: [att("wt-1", "waiting"), att("wt-2", "failed")] };
 		await h.watcher.tick(); // wt-2 is a fresh transition against established state
@@ -354,6 +359,7 @@ describe("push-wake watcher", () => {
 		expect(h.audits[0].detectors).toEqual(["whisper"]);
 		expect(h.store.load()?.attention).toEqual({
 			sessions: { "wt-1": "waiting" },
+			fired: {},
 		}); // preserved verbatim
 		h.rejectReport = false; // recovery: same unchanged waiting session
 		await h.watcher.tick();
