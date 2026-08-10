@@ -37,11 +37,13 @@ export function createSamanthaSliceBuilder(opts?: {
 	return {
 		build(worktrees, focusedWorktreeId, mode) {
 			const seen = new Set<string>();
+			const nowMs = now();
 			const slices: SamanthaWorktreeSlice[] = worktrees.map((wt) => {
 				seen.add(wt.worktreeId);
 				const resolved = resolveWorktreeObserveState(
 					wt.session,
 					wt.processSessionsById,
+					nowMs,
 				);
 				const prior = tracked.get(wt.worktreeId);
 				let ring = prior?.ring ?? [];
@@ -49,7 +51,7 @@ export function createSamanthaSliceBuilder(opts?: {
 					ring = [
 						...ring,
 						{
-							at: now(),
+							at: nowMs,
 							from: prior.last,
 							to: resolved.attention,
 							summary: resolved.summary,
