@@ -125,8 +125,11 @@ describe("classifyOutput", () => {
 	it("returns waiting for permission prompt", () => {
 		expect(classifyOutput("Allow this command? (yes/no)")).toBe("waiting");
 	});
-	it("returns waiting for direct question", () => {
-		expect(classifyOutput("What should I do next?")).toBe("waiting");
+	it("no longer treats a bare question-ended line as waiting (push-noise fix)", () => {
+		// Any-line-ending-in-? was the classifier's loudest false-positive source
+		// (prose, scrollback, dialogs); real prompts are caught by the explicit
+		// signatures below.
+		expect(classifyOutput("What should I do next?")).toBe("active");
 	});
 	it("returns failed for error", () => {
 		expect(classifyOutput("Error: build failed")).toBe("failed");
@@ -153,6 +156,76 @@ describe("classifyOutput", () => {
 		expect(classifyOutput("tests pass\nerror: post-step crashed")).toBe(
 			"failed",
 		);
+	});
+});
+
+describe("classifyOutput — tightened trigger set (push-noise fix)", () => {
+	it("classifies a select-dialog footer as waiting", () => {
+		expect(
+			classifyOutput("Enter to select · ↑/↓ to navigate · Esc to cancel"),
+		).toBe("waiting");
+	});
+	it("classifies an esc-to-cancel hint as waiting", () => {
+		expect(classifyOutput("Press Esc to cancel")).toBe("waiting");
+	});
+	it("classifies a do-you-want question as waiting", () => {
+		expect(classifyOutput("Do you want to proceed?")).toBe("waiting");
+	});
+	it("classifies a would-you-like question as waiting", () => {
+		expect(classifyOutput("Would you like me to continue with the fix")).toBe(
+			"waiting",
+		);
+	});
+	it("does not treat a question mark mid-prose as waiting", () => {
+		expect(classifyOutput("perhaps we should check the config?")).toBe(
+			"active",
+		);
+	});
+	it("does not treat the bare word 'failed' as failed (grep/test output)", () => {
+		expect(classifyOutput("Found 3 matches for 'failed' in output.log")).toBe(
+			"active",
+		);
+	});
+	it("does not treat a bare failing-test count as failed", () => {
+		expect(classifyOutput("2 tests failed, 40 passed")).toBe("active");
+	});
+	it("does not treat the bare word 'error' as failed", () => {
+		expect(classifyOutput("retrying after transient error in fetch")).toBe(
+			"active",
+		);
+	});
+	it("keeps the error-colon-zero guard (error: 0 is not a failure)", () => {
+		expect(classifyOutput("error: 0 problems found")).toBe("active");
+	});
+	it("classifies colon-anchored Error: as failed", () => {
+		expect(classifyOutput("Error: ENOENT no such file")).toBe("failed");
+	});
+	it("classifies fatal: as failed", () => {
+		expect(classifyOutput("fatal: not a git repository")).toBe("failed");
+	});
+	it("classifies an uncaught exception as failed", () => {
+		expect(classifyOutput("uncaught exception in worker")).toBe("failed");
+	});
+	it("classifies a ✗ line mark as failed", () => {
+		expect(classifyOutput("✗ renders without crashing")).toBe("failed");
+	});
+	it("classifies failed-with-exit-code as failed", () => {
+		expect(classifyOutput("process failed with exit code 1")).toBe("failed");
+	});
+	it("still prefers waiting over failed in mixed chunks", () => {
+		expect(classifyOutput("Error: boom\nDo you want to retry?")).toBe(
+			"waiting",
+		);
+	});
+	it("classifies a Go/Rust panic as failed", () => {
+		expect(classifyOutput("panic: runtime error: index out of range")).toBe(
+			"failed",
+		);
+	});
+	it("classifies a Python traceback as failed", () => {
+		expect(
+			classifyOutput('Traceback (most recent call last):\n  File "app.py"'),
+		).toBe("failed");
 	});
 });
 

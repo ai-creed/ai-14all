@@ -16,13 +16,27 @@ export function isAgentProcess(label: string, command: string | null): boolean {
 	return detectAgentProvider(command, label, null) !== null;
 }
 
+// Deliberately narrow trigger sets: these run against raw pty chunks from ANY
+// agent output (test runs, greps, scrollback), and a waiting/failed verdict
+// escalates off-box (sidebar red, samantha event, phone push). Bare words
+// ("failed", "error", any line ending in "?") false-fire constantly; only
+// explicit prompt-UI signatures and anchored failure shapes may match. MCP
+// self-reporting supersedes these heuristics entirely (spec §5/RC2).
 const WAITING_PATTERNS = [
 	/\b(?:y\/n|yes\/no)\b/i,
 	/\bcontinue\?/i,
-	/\?\s*$/m,
+	/\b(?:do you want|would you like)\b/i,
 	/\b(approve|permission|authori[sz]e)\b/i,
+	/\benter to (?:select|confirm|continue|submit)\b/i,
+	/\besc(?:ape)? to (?:cancel|exit|go back|interrupt)\b/i,
 ];
-const FAILED_PATTERNS = [/\b(error|failed|exception)\b/i];
+const FAILED_PATTERNS = [
+	/\b(?:error|fatal|exception|panic):(?!\s*0\b)/i,
+	/\b(?:uncaught|unhandled)\s+(?:exception|error|rejection)\b/i,
+	/\bTraceback \(most recent call last\)/,
+	/(?:^|\n)\s*[✗✘✕×]\s/,
+	/\bfailed with exit code\b/i,
+];
 const READY_PATTERNS = [
 	/\b(done|completed|complete)\b/i,
 	/\bimplementation complete\b/i,
