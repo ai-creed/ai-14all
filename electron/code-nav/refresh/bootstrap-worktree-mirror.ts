@@ -1,5 +1,8 @@
 import { join } from "node:path";
-import { ingestCortexStore } from "../ingest/cortex-store-to-mirror.js";
+import {
+	ingestCortexStore,
+	type IngestResult,
+} from "../ingest/cortex-store-to-mirror.js";
 import {
 	reconcileAvailability,
 	type ReconcileDeps,
@@ -20,7 +23,7 @@ export function bootstrapWorktreeMirror(
 	deps: BootstrapDeps,
 	keys: WorktreeKeys,
 	ids: { workspaceId: string; worktreeId: string },
-): void {
+): IngestResult {
 	const cortexDbPath = join(
 		deps.cortexCacheRoot,
 		keys.repoKey,
@@ -29,4 +32,5 @@ export function bootstrapWorktreeMirror(
 	const mirrorPath = deps.mirrorPathForKeys(keys.repoKey, keys.worktreeKey);
 	const result = ingestCortexStore(cortexDbPath, mirrorPath);
 	reconcileAvailability(deps, keys, ids, result);
+	return result;
 }

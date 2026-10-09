@@ -134,6 +134,25 @@ describe("CortexRefreshController", () => {
 		expect(toast).not.toHaveBeenCalled();
 	});
 
+	it("ingestExisting ingests the current .db without spawning and emits refreshed", () => {
+		writeCortexDb("v9");
+		const { refresh, emit } = controller();
+		const result = refresh.ingestExisting(keys, ids);
+		expect(spawnMock).not.toHaveBeenCalled();
+		expect(result).toMatchObject({ skipped: false, functionsCount: 1 });
+		expect(emit).toHaveBeenCalledWith("code-nav:worktreeIndexRefreshed", ids);
+	});
+
+	it("ingestExisting with no .db reconciles no-cortex without spawning", () => {
+		const { refresh, emit } = controller();
+		refresh.ingestExisting(keys, ids);
+		expect(spawnMock).not.toHaveBeenCalled();
+		expect(emit).toHaveBeenCalledWith("code-nav:worktreeUnavailable", {
+			...ids,
+			reason: "no-cortex",
+		});
+	});
+
 	it("old cortex (exit 0, no .db produced) → marker no-cortex, no toast", async () => {
 		spawnMock.mockImplementation(() => makeChild({ exitCode: 0 })); // writes no .db
 		const { refresh, toast } = controller();

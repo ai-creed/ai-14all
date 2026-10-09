@@ -32,7 +32,10 @@ describe("bootstrapWorktreeMirror", () => {
 	}
 
 	it("no cortex .db → writes marker no-cortex (no spawn)", () => {
-		bootstrapWorktreeMirror(deps(), keys, ids);
+		expect(bootstrapWorktreeMirror(deps(), keys, ids)).toEqual({
+			unavailable: true,
+			reason: "no-store",
+		});
 		expect(readAvailabilityMarker(codeNavCacheRoot, keys)?.reason).toBe(
 			"no-cortex",
 		);
@@ -55,7 +58,8 @@ describe("bootstrapWorktreeMirror", () => {
 			functions: [{ qualified_name: "a", file: "a.ts", line: 1 }],
 			files: [{ path: "a.ts", kind: "file" }],
 		});
-		bootstrapWorktreeMirror(d, keys, ids);
+		const result = bootstrapWorktreeMirror(d, keys, ids);
+		expect(result).toMatchObject({ skipped: false, functionsCount: 1 });
 		expect(existsSync(d.mirrorPathForKeys("repoA", "wtA"))).toBe(true);
 		expect(readAvailabilityMarker(codeNavCacheRoot, keys)).toBeNull();
 		expect(d.emit).toHaveBeenCalledWith("code-nav:worktreeIndexRefreshed", ids);

@@ -1,6 +1,9 @@
 import { spawn } from "node:child_process";
 import { join } from "node:path";
-import { ingestCortexStore } from "../ingest/cortex-store-to-mirror.js";
+import {
+	ingestCortexStore,
+	type IngestResult,
+} from "../ingest/cortex-store-to-mirror.js";
 import {
 	reconcileAvailability,
 	type CodeNavEvent,
@@ -96,6 +99,14 @@ export class CortexRefreshController {
 			return;
 		}
 
+		this.ingestExisting(keys, ids);
+	}
+
+	/** Ingest whatever cortex has already written (no CLI spawn) and reconcile. */
+	ingestExisting(
+		keys: WorktreeKeys,
+		ids: { workspaceId: string; worktreeId: string },
+	): IngestResult {
 		const cortexDbPath = join(
 			this.d.cortexCacheRoot,
 			keys.repoKey,
@@ -107,5 +118,6 @@ export class CortexRefreshController {
 		);
 		const result = ingestCortexStore(cortexDbPath, mirrorPath);
 		reconcileAvailability(this.reconcileDeps(), keys, ids, result);
+		return result;
 	}
 }
