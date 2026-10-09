@@ -17,7 +17,10 @@ import { tmpdir } from "node:os";
 import { createTestRepo, type TestRepo } from "./fixtures/create-test-repo";
 import { closeApp } from "./fixtures/close-app";
 import { ensureReviewOverlayOpen } from "./helpers/review-overlay";
-import { makeCortexFixtureDb } from "../unit/code-nav/helpers/make-cortex-fixture-db";
+import {
+	makeCortexFixtureDb,
+	type CortexFixture,
+} from "../unit/code-nav/helpers/make-cortex-fixture-db";
 
 let app: ElectronApplication | undefined;
 let page: Page;
@@ -29,6 +32,115 @@ let userDataDir: string;
 
 const REPO_KEY = "e2e-cn-repo";
 const WT_KEY = "e2e-cn-wt";
+let cortexDbPath: string;
+
+type FixtureFunction = NonNullable<CortexFixture["functions"]>[number];
+
+// Function rows mirror the seeded fixture files above (1-indexed, inclusive).
+const BASE_FUNCTIONS: FixtureFunction[] = [
+	{
+		qualified_name: "parseConfig",
+		file: "src/utils.ts",
+		line: 1,
+		col: 1,
+		end_line: 3,
+		end_col: 1,
+		exported: 1,
+	},
+	{
+		qualified_name: "parseConfig",
+		file: "src/utils2.ts",
+		line: 1,
+		col: 1,
+		end_line: 3,
+		end_col: 1,
+		exported: 1,
+	},
+	{
+		qualified_name: "render",
+		file: "src/index.ts",
+		line: 5,
+		col: 1,
+		end_line: 8,
+		end_col: 1,
+		exported: 1,
+	},
+	{
+		qualified_name: "Cli",
+		file: "src/cli.ts",
+		line: 1,
+		col: 1,
+		end_line: 5,
+		end_col: 1,
+		exported: 1,
+	},
+	{
+		qualified_name: "Cli.parse",
+		file: "src/cli.ts",
+		line: 2,
+		col: 3,
+		end_line: 4,
+		end_col: 3,
+		exported: 1,
+	},
+];
+const BASE_CALLS = [
+	{
+		from_key: "src/index.ts::render",
+		to_key: "src/utils.ts::parseConfig",
+		kind: "call",
+		site_line: 6,
+		site_col: 10,
+		site_end_line: 6,
+		site_end_col: 26,
+	},
+	{
+		from_key: "src/index.ts::render",
+		to_key: "::parse",
+		kind: "method",
+		site_line: 7,
+		site_col: 3,
+		site_end_line: 7,
+		site_end_col: 23,
+	},
+];
+
+/**
+ * (Re)write the cortex v3.1 store the app ingests. Re-seeding with a newer
+ * `indexedAt` under the same fingerprint simulates a dirty-worktree reindex
+ * done by `ai-cortex` outside the app (CLI or an agent's MCP rehydrate).
+ */
+function seedCortexStore(
+	extra: {
+		functions?: FixtureFunction[];
+		indexedAt?: string;
+		dirtyAtIndex?: string;
+	} = {},
+): void {
+	makeCortexFixtureDb(cortexDbPath, {
+		meta: {
+			schemaVersion: "3.1",
+			fingerprint: "e2e-fp",
+			indexedAt: extra.indexedAt ?? "2026-06-04T00:00:00Z",
+			dirtyAtIndex: extra.dirtyAtIndex ?? "0",
+			worktreePath: testRepo.worktreePath,
+			repoKey: REPO_KEY,
+			worktreeKey: WT_KEY,
+		},
+		functions: [...BASE_FUNCTIONS, ...(extra.functions ?? [])],
+		calls: BASE_CALLS,
+		imports: [
+			{ from_path: "src/index.ts", to_path: "src/utils.ts" },
+			{ from_path: "src/index.ts", to_path: "src/cli.ts" },
+		],
+		files: [
+			{ path: "src/utils.ts", kind: "file" },
+			{ path: "src/utils2.ts", kind: "file" },
+			{ path: "src/index.ts", kind: "file" },
+			{ path: "src/cli.ts", kind: "file" },
+		],
+	});
+}
 
 test.beforeAll(async () => {
 	testRepo = createTestRepo();
@@ -55,71 +167,50 @@ test.beforeAll(async () => {
 		"export function parseConfig() {\n  return { v: 2 };\n}\n",
 	);
 
-	// Overwrite src/index.ts with a parseConfig caller plus a `path:line`
-	// comment so the spec's acceptance flows have real UI to exercise:
-	// - line 1 carries `src/utils.ts:1` for DocumentLinkProvider to turn into a
-	//   cortex:// link (test: diff-link click → nav).
-	// - line 5 carries the parseConfig identifier for DefinitionProvider
-	//   (test: cmd+click → reveal definition → nav).
+	// A class with a method so Go to Definition on a METHOD call (bare name +
+	// receiver) has a real target.
 	writeFileSync(
-		join(testRepo.worktreePath, "src", "index.ts"),
+		join(testRepo.worktreePath, "src", "cli.ts"),
 		[
-			"// helper at src/utils.ts:1",
-			'import { parseConfig } from "./utils";',
-			"",
-			"export function render() {",
-			'  return parseConfig("{}");',
+			"export class Cli {",
+			"  parse(input) {",
+			"    return input;",
+			"  }",
 			"}",
 			"",
 		].join("\n"),
 	);
 
-	// Build a cortex JSON describing parseConfig in src/utils.ts and a render
-	// caller in src/index.ts (the file already present in the fixture).
-	const cortexDbPath = join(cortexCacheRoot, REPO_KEY, `${WT_KEY}.db`);
+	// Overwrite src/index.ts with a parseConfig caller plus a `path:line`
+	// comment so the spec's acceptance flows have real UI to exercise:
+	// - line 1 carries `src/utils.ts:1` for DocumentLinkProvider to turn into a
+	//   cortex:// link (test: diff-link click → nav).
+	// - line 6 carries the parseConfig identifier for DefinitionProvider
+	//   (test: cmd+click → reveal definition → nav).
+	// - line 7 carries a method call (`new Cli().parse`) for the receiver hint.
+	writeFileSync(
+		join(testRepo.worktreePath, "src", "index.ts"),
+		[
+			"// helper at src/utils.ts:1",
+			'import { parseConfig } from "./utils";',
+			'import { Cli } from "./cli";',
+			"",
+			"export function render() {",
+			'  return parseConfig("{}");',
+			'  new Cli().parse("x");',
+			"}",
+			"",
+		].join("\n"),
+	);
+
+	// Build a cortex store describing parseConfig in src/utils.ts, Cli.parse in
+	// src/cli.ts, and the render caller in src/index.ts.
+	cortexDbPath = join(cortexCacheRoot, REPO_KEY, `${WT_KEY}.db`);
 
 	// Pre-seed cortex sidecar so CortexKeyResolver maps worktreePath → keys.
 	mkdirSync(join(cortexCacheRoot, REPO_KEY), { recursive: true });
 	// Build a cortex v3.1 `.db` (the new source) the app's e2e ingest reads.
-	makeCortexFixtureDb(cortexDbPath, {
-		meta: {
-			schemaVersion: "3.1",
-			fingerprint: "e2e-fp",
-			worktreePath: testRepo.worktreePath,
-			repoKey: REPO_KEY,
-			worktreeKey: WT_KEY,
-		},
-		functions: [
-			{
-				qualified_name: "parseConfig",
-				file: "src/utils.ts",
-				line: 1,
-				exported: 1,
-			},
-			{
-				qualified_name: "parseConfig",
-				file: "src/utils2.ts",
-				line: 1,
-				exported: 1,
-			},
-			{ qualified_name: "render", file: "src/index.ts", line: 1, exported: 1 },
-		],
-		calls: [
-			{
-				from_key: "src/index.ts::render",
-				to_key: "src/utils.ts::parseConfig",
-				kind: "call",
-				site_line: 1,
-				site_col: 1,
-			},
-		],
-		imports: [{ from_path: "src/index.ts", to_path: "src/utils.ts" }],
-		files: [
-			{ path: "src/utils.ts", kind: "file" },
-			{ path: "src/utils2.ts", kind: "file" },
-			{ path: "src/index.ts", kind: "file" },
-		],
-	});
+	seedCortexStore();
 	writeFileSync(
 		join(cortexCacheRoot, REPO_KEY, `${WT_KEY}.meta.json`),
 		JSON.stringify({
@@ -142,9 +233,19 @@ test.beforeAll(async () => {
 	userDataDir = realpathSync(
 		mkdtempSync(join(tmpdir(), "code-nav-e2e-userdata-")),
 	);
+	// `install_path` points at a file that does not exist so the resolver reports
+	// ai-cortex as not installed: the app's rehydrate-on-watch-start must NOT
+	// spawn the real CLI against this throwaway repo (it would write a second
+	// sidecar for the same worktreePath and race the seeded fixture keys). The
+	// code-nav gate reads only `enabled`, so navigation stays live.
 	writeFileSync(
 		join(userDataDir, "config.toml"),
-		["[plugins.cortex]", "enabled = true", ""].join("\n"),
+		[
+			"[plugins.cortex]",
+			"enabled = true",
+			`install_path = "${join(userDataDir, "no-such-ai-cortex")}"`,
+			"",
+		].join("\n"),
 	);
 
 	app = await electron.launch({
@@ -208,6 +309,7 @@ test.describe.serial("Code navigation MVP", () => {
 				"findDefinitions",
 				"findCallees",
 				"findCallers",
+				"findReferences",
 				"searchSymbols",
 				"getFileImports",
 				"getWorktreeStatus",
@@ -419,7 +521,7 @@ test.describe.serial("Code navigation MVP", () => {
 		);
 
 		// Run the real "Go to Definition" command on the parseConfig identifier
-		// (line 5, `return parseConfig("{}")`). This invokes our DefinitionProvider,
+		// (line 6, `return parseConfig("{}")`). This invokes our DefinitionProvider,
 		// which resolves the symbol to a cortex:// Location (captured on
 		// window.__codeNavTestLastDefUri).
 		const word = await page.evaluate(() => {
@@ -438,7 +540,7 @@ test.describe.serial("Code navigation MVP", () => {
 				}
 			).__codeNavTestInlineEditor;
 			if (!editor) return "no-editor";
-			const pos = { lineNumber: 5, column: 12 };
+			const pos = { lineNumber: 6, column: 12 };
 			editor.setPosition(pos);
 			const w = editor.getModel()?.getWordAtPosition(pos)?.word;
 			editor.trigger("menu", "editor.action.revealDefinition", {});
@@ -576,7 +678,7 @@ test.describe.serial("Code navigation MVP", () => {
 			);
 		});
 
-		// Drive the real Go-to-Definition command on parseConfig (line 5). This
+		// Drive the real Go-to-Definition command on parseConfig (line 6). This
 		// runs our DefinitionProvider, which provisions file:// preview models and
 		// records the top target on __codeNavTestLastDefUri.
 		await page.evaluate(() => {
@@ -588,7 +690,7 @@ test.describe.serial("Code navigation MVP", () => {
 					};
 				}
 			).__codeNavTestInlineEditor;
-			editor?.setPosition({ lineNumber: 5, column: 12 });
+			editor?.setPosition({ lineNumber: 6, column: 12 });
 			editor?.trigger("menu", "editor.action.revealDefinition", {});
 		});
 
@@ -714,7 +816,7 @@ test.describe.serial("Code navigation MVP", () => {
 			timeout: 10_000,
 		});
 
-		// Drive the real Peek Definition command on parseConfig (line 5). With our
+		// Drive the real Peek Definition command on parseConfig (line 6). With our
 		// ModelProvisioner, Monaco's peek can now materialize the target models and
 		// render previews (previously it threw "Model not found"). The action
 		// resolves its definition asynchronously and the widget mounts a beat
@@ -738,7 +840,7 @@ test.describe.serial("Code navigation MVP", () => {
 				).__codeNavTestInlineEditor;
 				if (!editor) return;
 				editor.focus?.();
-				editor.setPosition({ lineNumber: 5, column: 12 });
+				editor.setPosition({ lineNumber: 6, column: 12 });
 				const action = editor.getAction("editor.action.peekDefinition");
 				try {
 					if (action) await action.run();
@@ -793,6 +895,148 @@ test.describe.serial("Code navigation MVP", () => {
 		).toHaveText(/utils/, { timeout: 15_000 });
 
 		// Leave the editor without an open peek for the next test.
+		await page.keyboard.press("Escape");
+	});
+
+	test("Go to Definition on a method call resolves Cli.parse via bare name + receiver (Phase 1 F1)", async () => {
+		await ensureReviewOverlayOpen(page);
+		const defs = await page.evaluate(async () => {
+			const ref = (
+				window as unknown as {
+					__codeNavTestRef?: { workspaceId: string; worktreeId: string };
+				}
+			).__codeNavTestRef;
+			const api = (
+				window as unknown as {
+					ai14all?: {
+						codeNav?: {
+							findDefinitions(
+								a: unknown,
+							): Promise<Array<{ qualified_name: string; file: string }>>;
+						};
+					};
+				}
+			).ai14all?.codeNav;
+			if (!ref || !api) return [];
+			return api.findDefinitions({
+				workspaceId: ref.workspaceId,
+				worktreeId: ref.worktreeId,
+				name: "parse",
+				callerFile: "src/index.ts",
+				receiver: "Cli",
+			});
+		});
+		expect(defs.map((d) => `${d.file}::${d.qualified_name}`)).toEqual([
+			"src/cli.ts::Cli.parse",
+		]);
+	});
+
+	test("Find References (peek) on parseConfig lists the call site in src/index.ts (Phase 1 F5)", async () => {
+		await ensureReviewOverlayOpen(page);
+		await page.keyboard.press("Escape");
+		// Park the main pane on the DEFINITION file so references are requested
+		// from the declaration side.
+		await page.evaluate(async () => {
+			const ref = (
+				window as unknown as {
+					__codeNavTestRef?: { workspaceId: string; worktreeId: string };
+				}
+			).__codeNavTestRef;
+			const router = (
+				window as unknown as {
+					__codeNavTestRouter?: { navigate(t: unknown): Promise<void> };
+				}
+			).__codeNavTestRouter;
+			if (ref && router)
+				await router.navigate({
+					source: "palette",
+					workspaceId: ref.workspaceId,
+					worktreeId: ref.worktreeId,
+					file: "src/utils.ts",
+					line: 1,
+				});
+		});
+		await expect(page.getByTestId("inline-editor")).toBeVisible({
+			timeout: 10_000,
+		});
+		await page.waitForFunction(
+			() =>
+				Boolean(
+					(
+						window as unknown as {
+							__codeNavTestInlineEditor?: {
+								getModel(): { getValue(): string } | null;
+							};
+						}
+					).__codeNavTestInlineEditor
+						?.getModel()
+						?.getValue()
+						.includes("export function parseConfig(input)"),
+				),
+			{ timeout: 10_000 },
+		);
+
+		// Peek References always opens the widget (unlike Go to References, which
+		// jumps on a single result). Re-drive until it mounts, as the peek
+		// definition test does.
+		const peek = page.locator(".monaco-editor .peekview-widget");
+		await expect(async () => {
+			await page.evaluate(async () => {
+				const editor = (
+					window as unknown as {
+						__codeNavTestInlineEditor?: {
+							focus?(): void;
+							setPosition(p: { lineNumber: number; column: number }): void;
+							getAction(
+								id: string,
+							): { run(): Promise<void> } | null | undefined;
+							trigger(s: string, h: string, p: unknown): void;
+						};
+					}
+				).__codeNavTestInlineEditor;
+				if (!editor) return;
+				editor.focus?.();
+				// Inside `parseConfig` in `export function parseConfig(`.
+				editor.setPosition({ lineNumber: 1, column: 18 });
+				const action =
+					editor.getAction("editor.action.referenceSearch.trigger") ??
+					editor.getAction("editor.action.goToReferences");
+				try {
+					if (action) await action.run();
+					else
+						editor.trigger(
+							"keyboard",
+							"editor.action.referenceSearch.trigger",
+							{},
+						);
+				} catch {
+					/* asserted on the DOM below */
+				}
+			});
+			await expect(peek).toBeVisible({ timeout: 2_000 });
+		}).toPass({ timeout: 20_000 });
+
+		// The caller file group lists the call site with the real source text:
+		// the ModelProvisioner created a file:// model for src/index.ts.
+		const indexGroup = peek
+			.locator(".monaco-list-row")
+			.filter({ hasText: /^index\.ts/ })
+			.first();
+		await expect(indexGroup).toBeVisible({ timeout: 10_000 });
+		await indexGroup.click();
+		await page.keyboard.press("ArrowRight");
+		const siteRow = peek
+			.locator(".monaco-list-row")
+			.filter({ hasText: 'return parseConfig("{}")' })
+			.first();
+		await expect(siteRow).toBeVisible({ timeout: 10_000 });
+
+		// Double-click opens the reference through ICodeEditorService → our
+		// file:// opener → NavRouter, switching the main viewer to the caller.
+		await siteRow.dblclick();
+		await expect(
+			page.getByTestId("inline-editor").locator(".shell-viewer__title"),
+		).toHaveText("src/index.ts", { timeout: 15_000 });
 		await page.keyboard.press("Escape");
 	});
 
@@ -878,5 +1122,81 @@ test.describe.serial("Code navigation MVP", () => {
 		await expect(
 			page.getByTestId("inline-editor").locator(".shell-viewer__title"),
 		).toHaveText("src/utils.ts", { timeout: 15_000 });
+	});
+	test("an external cortex reindex (same fingerprint, newer indexedAt) reaches the Symbols palette without an app spawn (Phase 1 F2/F3)", async () => {
+		await ensureReviewOverlayOpen(page);
+		// Simulate `ai-cortex rehydrate` run by an agent over MCP: rewrite the
+		// store under the SAME HEAD fingerprint with a new symbol and a later
+		// indexedAt. The app's store watcher must ingest it (freshness is keyed on
+		// indexedAt, not fingerprint) with no CLI involved.
+		seedCortexStore({
+			functions: [
+				{
+					qualified_name: "freshlyAdded",
+					file: "src/utils.ts",
+					line: 4,
+					col: 1,
+					end_line: 6,
+					end_col: 1,
+					exported: 1,
+				},
+			],
+			indexedAt: "2026-06-05T00:00:00Z",
+			dirtyAtIndex: "1",
+		});
+		await expect
+			.poll(
+				() =>
+					page.evaluate(async () => {
+						const ref = (
+							window as unknown as {
+								__codeNavTestRef?: { workspaceId: string; worktreeId: string };
+							}
+						).__codeNavTestRef;
+						const api = (
+							window as unknown as {
+								ai14all?: {
+									codeNav?: {
+										searchSymbols(
+											a: unknown,
+										): Promise<Array<{ qualified_name: string }>>;
+									};
+								};
+							}
+						).ai14all?.codeNav;
+						if (!ref || !api) return [];
+						const rows = await api.searchSymbols({
+							workspaceId: ref.workspaceId,
+							worktreeId: ref.worktreeId,
+							query: "freshly",
+							limit: 10,
+						});
+						return rows.map((r) => r.qualified_name);
+					}),
+				{ timeout: 15_000 },
+			)
+			.toContain("freshlyAdded");
+		const status = await page.evaluate(async () => {
+			const ref = (
+				window as unknown as {
+					__codeNavTestRef?: { workspaceId: string; worktreeId: string };
+				}
+			).__codeNavTestRef;
+			const api = (
+				window as unknown as {
+					ai14all?: {
+						codeNav?: {
+							getWorktreeStatus(a: unknown): Promise<{ dirtyAtIndex: boolean }>;
+						};
+					};
+				}
+			).ai14all?.codeNav;
+			if (!ref || !api) return null;
+			return api.getWorktreeStatus({
+				workspaceId: ref.workspaceId,
+				worktreeId: ref.worktreeId,
+			});
+		});
+		expect(status?.dirtyAtIndex).toBe(true);
 	});
 });
