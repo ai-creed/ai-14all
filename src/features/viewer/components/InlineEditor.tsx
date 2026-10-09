@@ -17,6 +17,7 @@ import { ConfirmCloseDialog } from "./ConfirmCloseDialog";
 import { EditorDirtyBar } from "./EditorDirtyBar";
 import { SaveConflictDialog } from "./SaveConflictDialog";
 import { registerInlineEditor } from "../inline-editor-registry";
+import { setActiveViewerFile } from "../../code-nav/nav/active-viewer-file";
 
 type MonacoEditorInstance = Parameters<OnMount>[0];
 
@@ -300,6 +301,14 @@ export const InlineEditor = forwardRef<InlineEditorHandle, InlineEditorProps>(
 				)
 				.catch(() => {});
 		}, []);
+
+		// Publish the viewed file for code-nav: the editor model is inmemory://, so
+		// definition ranking (imports, this./self. hints) and "which declaration is
+		// under the cursor" for Find References need it from here.
+		useEffect(() => {
+			setActiveViewerFile(relativePath);
+			return () => setActiveViewerFile(null);
+		}, [relativePath]);
 
 		// Apply a one-shot pendingReveal once Monaco is ready and the file has
 		// loaded. Mirrors the pendingCommentJump pattern in App.tsx — reveal

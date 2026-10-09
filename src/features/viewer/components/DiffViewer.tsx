@@ -2,6 +2,7 @@ import { DiffEditor } from "@monaco-editor/react";
 import type { editor as MonacoEditor } from "monaco-editor";
 import { useEffect, useRef } from "react";
 import type { ResolvedTheme } from "../../../lib/use-theme";
+import { setActiveViewerFile } from "../../code-nav/nav/active-viewer-file";
 
 const EXTENSION_TO_LANGUAGE: Record<string, string> = {
 	ts: "typescript",
@@ -54,6 +55,13 @@ export function DiffViewer({
 	onMount,
 }: Props) {
 	const editorRef = useRef<MonacoEditor.IStandaloneDiffEditor | null>(null);
+
+	// Publish the viewed file for code-nav (the diff models are inmemory://, so
+	// providers cannot recover the caller file from the model URI).
+	useEffect(() => {
+		setActiveViewerFile(path);
+		return () => setActiveViewerFile(null);
+	}, [path]);
 
 	useEffect(() => {
 		return () => {

@@ -8,6 +8,8 @@ import {
 	type DefRow,
 } from "./build-definition-locations.js";
 import { receiverHint } from "./receiver-hint.js";
+import { callerFileFor } from "./caller-file.js";
+import { getActiveViewerFile } from "../nav/active-viewer-file.js";
 
 // Cache the cortex rows (cheap structural data), not Monaco Locations: we
 // re-provision models on every call so a peek never references a model the LRU
@@ -24,7 +26,11 @@ export const definitionProvider: monaco.languages.DefinitionProvider = {
 		const provisioner = getModelProvisioner();
 		if (!provisioner) return null;
 
-		const callerFile = relativeFromCortexUri(model.uri.toString());
+		const callerFile = callerFileFor(
+			model.uri.toString(),
+			ref.worktreeRoot,
+			getActiveViewerFile(),
+		);
 		const key = `${ref.worktreeId}:${(model as { id?: string }).id ?? model.uri.toString()}:${position.lineNumber}:${position.column}`;
 		const cached = cache.get(key);
 		let rows: DefRow[] | undefined = cached?.rows;
@@ -70,13 +76,6 @@ export const definitionProvider: monaco.languages.DefinitionProvider = {
 		return result;
 	},
 };
-
-function relativeFromCortexUri(uri: string): string | undefined {
-	if (!uri.startsWith("cortex://nav/")) return undefined;
-	const u = new URL(uri);
-	const parts = u.pathname.replace(/^\//, "").split("/");
-	return parts.slice(2).map(decodeURIComponent).join("/");
-}
 
 export function invalidateDefinitionCache(): void {
 	cache.clear();

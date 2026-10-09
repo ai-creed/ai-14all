@@ -6,21 +6,9 @@ import { buildDefinitionLocations } from "./build-definition-locations.js";
 import { buildReferenceLocations } from "./build-reference-locations.js";
 import type { ProvisionRef } from "./model-provisioner.js";
 import { receiverHint } from "./receiver-hint.js";
-
-/**
- * Worktree-relative path for a provisioned file:// preview model. The viewer's
- * own model is `inmemory://` (no caller file), so ranking stays neutral there.
- */
-function relativeFromUri(uri: string): string | undefined {
-	if (!uri.startsWith("file://")) return undefined;
-	const ref = getActiveWorktreeRef();
-	if (!ref?.worktreeRoot) return undefined;
-	const root = ref.worktreeRoot.endsWith("/")
-		? ref.worktreeRoot
-		: `${ref.worktreeRoot}/`;
-	const path = decodeURIComponent(new URL(uri).pathname);
-	return path.startsWith(root) ? path.slice(root.length) : undefined;
-}
+import { callerFileFor } from "./caller-file.js";
+import { pickReferenceTarget } from "./pick-reference-target.js";
+import { getActiveViewerFile } from "../nav/active-viewer-file.js";
 
 function toRange(r: {
 	startLine: number;
@@ -45,7 +33,11 @@ export const referenceProvider: monaco.languages.ReferenceProvider = {
 		const ref = getActiveWorktreeRef();
 		const provisioner = getModelProvisioner();
 		if (!ref || !provisioner) return [];
-		const callerFile = relativeFromUri(model.uri.toString());
+		const callerFile = callerFileFor(
+			model.uri.toString(),
+			ref.worktreeRoot,
+			getActiveViewerFile(),
+		);
 		const hint = receiverHint(
 			model.getLineContent(position.lineNumber),
 			word.startColumn,
@@ -59,7 +51,7 @@ export const referenceProvider: monaco.languages.ReferenceProvider = {
 		} catch {
 			return [];
 		}
-		const target = defs[0];
+		const target = pickReferenceTarget(defs, callerFile, position.lineNumber);
 		if (!target) return [];
 		let rows: Awaited<ReturnType<typeof codeNavClient.findReferences>>;
 		try {
