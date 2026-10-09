@@ -15,6 +15,8 @@ export const codeNavClient = {
 	) => window.ai14all.codeNav.findDefinitions({ ...ref, ...args }),
 	findCallers: (ref: WorktreeRef, args: { fnId: number }) =>
 		window.ai14all.codeNav.findCallers({ ...ref, ...args }),
+	findReferences: (ref: WorktreeRef, args: { fnId: number }) =>
+		window.ai14all.codeNav.findReferences({ ...ref, ...args }),
 	findCallees: (ref: WorktreeRef, args: { fnId: number }) =>
 		window.ai14all.codeNav.findCallees({ ...ref, ...args }),
 	searchSymbols: (ref: WorktreeRef, args: { query: string; limit?: number }) =>

@@ -8,6 +8,7 @@ import {
 	invalidateDocumentLinkCache,
 	OUTSIDE_WORKTREE_URI,
 } from "./document-link-provider.js";
+import { referenceProvider } from "./reference-provider.js";
 import { NavHistory } from "../nav/nav-history.js";
 import { NavRouter, type ActiveContext } from "../nav/nav-router.js";
 import {
@@ -73,12 +74,9 @@ export function ensureCortexNavRegistered(m: MonacoModule): void {
 
 	for (const lang of LANGS) {
 		m.languages.registerDefinitionProvider(lang, definitionProvider);
-		// Find-references / peek-references is intentionally NOT registered yet.
-		// Standalone Monaco's references peek can't materialize a text-model
-		// preview for our virtual cortex:// locations and crashes/renders the
-		// opaque URI as the filename. Re-enable together with the peek-preview
-		// model resolution (see mem-2026-06-05 peek deferral; reference-provider.ts
-		// is kept for that work).
+		// References resolve to file:// models the ModelProvisioner creates (same
+		// path as definitions), so Monaco's peek can render previews.
+		m.languages.registerReferenceProvider(lang, referenceProvider);
 	}
 	m.languages.registerLinkProvider("*", documentLinkProvider);
 

@@ -98,7 +98,12 @@ describe("rankDefinitions", () => {
 
 	it("receiver.name qualified match wins over an imported bare match", () => {
 		const rows = [
-			row({ id: 1, qualified_name: "run", bare_name: "run", file: "lib/run.ts" }),
+			row({
+				id: 1,
+				qualified_name: "run",
+				bare_name: "run",
+				file: "lib/run.ts",
+			}),
 			row({
 				id: 2,
 				qualified_name: "GitRunner.run",
@@ -141,7 +146,12 @@ describe("rankDefinitions", () => {
 
 	it("a receiver that matches nothing leaves the bare-name rows in place", () => {
 		const rows = [
-			row({ id: 1, bare_name: "run", qualified_name: "run", file: "lib/run.ts" }),
+			row({
+				id: 1,
+				bare_name: "run",
+				qualified_name: "run",
+				file: "lib/run.ts",
+			}),
 		];
 		const out = rankDefinitions(rows, {
 			query: "run",
