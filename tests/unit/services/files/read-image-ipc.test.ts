@@ -112,6 +112,7 @@ describe("registerIpcHandlers files:readImage identity resolution", () => {
 					worktreePathResolver: { resolve: vi.fn(), refresh: vi.fn() },
 				} as never,
 				getCortexEnabled: () => false,
+				resolveCortexBinary: async () => null,
 			},
 		);
 		const handler = handlers.get("files:readImage");

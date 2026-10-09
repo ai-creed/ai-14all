@@ -75,6 +75,7 @@ describe("CortexRefreshController", () => {
 			emit?: (...args: never[]) => void;
 			toast?: (...args: never[]) => void;
 			isCortexEnabled?: () => boolean;
+			resolveBinary?: CortexRefreshDeps["resolveBinary"];
 		} = {},
 	) {
 		const emit =
@@ -89,6 +90,12 @@ describe("CortexRefreshController", () => {
 				emit,
 				toast,
 				isCortexEnabled: overrides.isCortexEnabled ?? (() => true),
+				resolveBinary:
+					overrides.resolveBinary ??
+					(async () => ({
+						command: "/opt/homebrew/bin/ai-cortex",
+						prefixArgs: [],
+					})),
 			}),
 			emit,
 			toast,
@@ -111,9 +118,11 @@ describe("CortexRefreshController", () => {
 		const { refresh, emit, toast } = controller();
 		await refresh.refresh(keys, ids);
 		expect(spawnMock).toHaveBeenCalledWith(
-			"ai-cortex",
+			"/opt/homebrew/bin/ai-cortex",
 			["rehydrate", "/fixture/wt"],
-			expect.anything(),
+			expect.objectContaining({
+				env: expect.objectContaining({ AI_CORTEX_CACHE_HOME: cortexCacheRoot }),
+			}),
 		);
 		expect(emit).toHaveBeenCalledWith("code-nav:worktreeIndexRefreshed", ids);
 		expect(toast).not.toHaveBeenCalled();
@@ -132,6 +141,41 @@ describe("CortexRefreshController", () => {
 			reason: "no-cortex",
 		});
 		expect(toast).not.toHaveBeenCalled();
+	});
+
+	it("resolveBinary null (not installed) → marker no-cortex, no spawn, no toast", async () => {
+		const { refresh, emit, toast } = controller({
+			resolveBinary: async () => null,
+		});
+		await expect(refresh.refresh(keys, ids)).resolves.toBeUndefined();
+		expect(spawnMock).not.toHaveBeenCalled();
+		expect(readAvailabilityMarker(codeNavCacheRoot, keys)?.reason).toBe(
+			"no-cortex",
+		);
+		expect(emit).toHaveBeenCalledWith("code-nav:worktreeUnavailable", {
+			...ids,
+			reason: "no-cortex",
+		});
+		expect(toast).not.toHaveBeenCalled();
+	});
+
+	it("dev-checkout binaries keep their prefix args", async () => {
+		spawnMock.mockImplementation(() => {
+			writeCortexDb("v3");
+			return makeChild({ exitCode: 0 });
+		});
+		const { refresh } = controller({
+			resolveBinary: async () => ({
+				command: process.execPath,
+				prefixArgs: ["/dev/cortex/dist/cli.js"],
+			}),
+		});
+		await refresh.refresh(keys, ids);
+		expect(spawnMock).toHaveBeenCalledWith(
+			process.execPath,
+			["/dev/cortex/dist/cli.js", "rehydrate", "/fixture/wt"],
+			expect.anything(),
+		);
 	});
 
 	it("ingestExisting ingests the current .db without spawning and emits refreshed", () => {

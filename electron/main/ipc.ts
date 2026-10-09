@@ -166,6 +166,7 @@ export function registerIpcHandlers(
 		installUpdate,
 		closeGate,
 		getCortexEnabled,
+		resolveCortexBinary,
 		ptyInspect,
 	}: {
 		workspacePersistence: WorkspacePersistenceService;
@@ -200,6 +201,10 @@ export function registerIpcHandlers(
 		installUpdate?: () => void;
 		closeGate?: import("./close-gate.js").CloseGate;
 		getCortexEnabled: () => boolean;
+		/** Same resolver the cortex plugin probe uses; drives the code-nav rehydrate spawn. */
+		resolveCortexBinary: () => Promise<
+			import("../../services/plugins/binary-resolver.js").ResolvedBinary | null
+		>;
 		ptyInspect?: PtyInspectService;
 	},
 ): {
@@ -906,6 +911,7 @@ export function registerIpcHandlers(
 		toast: (msg) =>
 			mainWindow.webContents.send("app:toast", { kind: "warn", message: msg }),
 		isCortexEnabled: getCortexEnabled,
+		resolveBinary: resolveCortexBinary,
 	});
 	const watchKeys = new Map<
 		string,

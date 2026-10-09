@@ -12,6 +12,8 @@ import type {
 	CortexIndexService,
 	WorktreeKeys,
 } from "../cortex-index-service.js";
+import type { ResolvedBinary } from "../../../services/plugins/binary-resolver.js";
+import { adaptResolvedExec } from "../../../services/plugins/exec-resolved-binary.js";
 
 export interface CortexRefreshDeps {
 	cortexIndex: CortexIndexService;
@@ -21,6 +23,11 @@ export interface CortexRefreshDeps {
 	toast(msg: string): void;
 	/** Source of truth: pluginConfig.get("cortex").enabled. False -> no re-index. */
 	isCortexEnabled: () => boolean;
+	/**
+	 * Same resolver the cortex plugin probe uses (installPath override,
+	 * login-shell PATH, Homebrew fallbacks). null -> not installed.
+	 */
+	resolveBinary: () => Promise<ResolvedBinary | null>;
 }
 
 export class CortexRefreshController {
@@ -58,13 +65,30 @@ export class CortexRefreshController {
 		ids: { workspaceId: string; worktreeId: string },
 		_changedFiles?: string[],
 	): Promise<void> {
+		const binary = await this.d.resolveBinary();
+		if (!binary) {
+			reconcileAvailability(this.reconcileDeps(), keys, ids, {
+				unavailable: true,
+				reason: "no-store",
+			});
+			return;
+		}
+		// Hygiene re-index: `rehydrate <worktreePath>`. On ai-cortex >= 0.13 this
+		// (re)writes the per-worktree `.db` we ingest.
+		const exec = adaptResolvedExec(binary.command, [
+			...binary.prefixArgs,
+			"rehydrate",
+			keys.worktreePath,
+		]);
 		let notInstalled = false;
 		try {
 			await new Promise<void>((resolve, reject) => {
-				// Hygiene re-index: `rehydrate <worktreePath>`. On ai-cortex >= 0.13
-				// this (re)writes the per-worktree `.db` we ingest.
-				const child = spawn("ai-cortex", ["rehydrate", keys.worktreePath], {
+				const child = spawn(exec.command, exec.args, {
 					stdio: ["ignore", "pipe", "pipe"],
+					// Keep the CLI on the same cache directory we read sidecars and
+					// stores from (cortex honors AI_CORTEX_CACHE_HOME), so an overridden
+					// AI14ALL_CORTEX_CACHE_ROOT (e2e) never writes into the real cache.
+					env: { ...process.env, AI_CORTEX_CACHE_HOME: this.d.cortexCacheRoot },
 				});
 				let stderr = "";
 				child.stderr.on("data", (chunk: Buffer) => {

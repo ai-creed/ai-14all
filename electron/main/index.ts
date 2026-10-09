@@ -969,6 +969,7 @@ app.whenReady().then(async () => {
 		installUpdate: () => updateService.installUpdate(),
 		closeGate,
 		getCortexEnabled: () => pluginConfig.get("cortex").enabled,
+		resolveCortexBinary: getCortexBinary,
 		ptyInspect: ptyInspectService,
 	});
 	actingSendInput = (sessionId, data) =>

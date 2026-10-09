@@ -126,6 +126,7 @@ describe("registerIpcHandlers diagnostics", () => {
 					worktreePathResolver: { resolve: vi.fn(), refresh: vi.fn() },
 				} as never,
 				getCortexEnabled: () => false,
+				resolveCortexBinary: async () => null,
 			},
 		);
 	};
@@ -207,6 +208,7 @@ describe("registerIpcHandlers diagnostics", () => {
 					worktreePathResolver: { resolve: vi.fn(), refresh: vi.fn() },
 				} as never,
 				getCortexEnabled: () => false,
+				resolveCortexBinary: async () => null,
 			},
 		);
 
@@ -264,6 +266,7 @@ describe("registerIpcHandlers diagnostics", () => {
 					worktreePathResolver: { resolve: vi.fn(), refresh: vi.fn() },
 				} as never,
 				getCortexEnabled: () => false,
+				resolveCortexBinary: async () => null,
 			},
 		);
 
@@ -319,6 +322,7 @@ describe("registerIpcHandlers files:listWorktree identity resolution", () => {
 					worktreePathResolver: { resolve: vi.fn(), refresh: vi.fn() },
 				} as never,
 				getCortexEnabled: () => false,
+				resolveCortexBinary: async () => null,
 			},
 		);
 		const handler = handlers.get("files:listWorktree");
@@ -459,6 +463,7 @@ describe("registerIpcHandlers repository remote branches", () => {
 					worktreePathResolver: { resolve: vi.fn(), refresh: vi.fn() },
 				} as never,
 				getCortexEnabled: () => false,
+				resolveCortexBinary: async () => null,
 			},
 		);
 
@@ -504,6 +509,7 @@ describe("registerIpcHandlers repository remote branches", () => {
 					worktreePathResolver: { resolve: vi.fn(), refresh: vi.fn() },
 				} as never,
 				getCortexEnabled: () => false,
+				resolveCortexBinary: async () => null,
 			},
 		);
 
@@ -552,6 +558,7 @@ describe("registerIpcHandlers repository remote branches", () => {
 					worktreePathResolver: { resolve: vi.fn(), refresh: vi.fn() },
 				} as never,
 				getCortexEnabled: () => false,
+				resolveCortexBinary: async () => null,
 			},
 		);
 
@@ -636,6 +643,7 @@ describe("registerIpcHandlers settings:write usage-telemetry live sync", () => {
 					worktreePathResolver: { resolve: vi.fn(), refresh: vi.fn() },
 				} as never,
 				getCortexEnabled: () => false,
+				resolveCortexBinary: async () => null,
 			},
 		);
 		return handlers.get("settings:write")!;
@@ -810,6 +818,7 @@ describe("registerIpcHandlers settings:write phoneBridge relayBaseUrl live sync"
 					worktreePathResolver: { resolve: vi.fn(), refresh: vi.fn() },
 				} as never,
 				getCortexEnabled: () => false,
+				resolveCortexBinary: async () => null,
 			},
 		);
 		return handlers.get("settings:write")!;
