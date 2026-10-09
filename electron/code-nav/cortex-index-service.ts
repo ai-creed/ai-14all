@@ -101,7 +101,12 @@ export class CortexIndexService {
 
 	findDefinitions(
 		keys: WorktreeKeys,
-		q: { name: string; callerFile?: string },
+		q: {
+			name: string;
+			callerFile?: string;
+			receiver?: string;
+			preferSameFile?: boolean;
+		},
 	): DefinitionRow[] {
 		const db = this.open(keys);
 		const rows = db
@@ -121,6 +126,8 @@ export class CortexIndexService {
 			query: q.name,
 			callerFile: q.callerFile,
 			importedFiles,
+			receiver: q.receiver,
+			preferSameFile: q.preferSameFile,
 		});
 	}
 

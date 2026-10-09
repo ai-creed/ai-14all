@@ -101,6 +101,28 @@ describe("CortexIndexService", () => {
 		);
 	});
 
+	it("findDefinitions finds a method by its bare name", () => {
+		const out = svc.findDefinitions(wt, { name: "parse" });
+		expect(out.map((r) => r.qualified_name)).toEqual(["Cli.parse"]);
+	});
+
+	it("findDefinitions ranks receiver.name first and never drops bare-name rows", () => {
+		const out = svc.findDefinitions(wt, {
+			name: "parse",
+			callerFile: "src/page.ts",
+			receiver: "Cli",
+		});
+		expect(out[0].qualified_name).toBe("Cli.parse");
+		const none = svc.findDefinitions(wt, { name: "parse", receiver: "Nope" });
+		expect(none).toHaveLength(1);
+	});
+
+	it("findCallers falls back to bare-name matches for unresolved method calls", () => {
+		const def = svc.findDefinitions(wt, { name: "parse" })[0];
+		const callers = svc.findCallers(wt, { fnId: def.id });
+		expect(callers.map((c) => c.qualified_name)).toEqual(["render"]);
+	});
+
 	it("searchSymbols with whitespace-only query also returns alphabetical first N", () => {
 		const out = svc.searchSymbols(wt, { query: "   ", limit: 50 });
 		expect(out.length).toBeGreaterThan(0);

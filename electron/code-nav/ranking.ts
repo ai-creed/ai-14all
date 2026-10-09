@@ -16,6 +16,10 @@ export interface RankInput {
 	query: string;
 	callerFile?: string;
 	importedFiles: Set<string>;
+	/** Identifier before the '.' at the call site (`GitRunner` in `GitRunner.run`). */
+	receiver?: string;
+	/** `this.`/`self.` call sites: same-file rows outrank imported ones. */
+	preferSameFile?: boolean;
 }
 
 function dirname(p: string): string {
@@ -24,10 +28,16 @@ function dirname(p: string): string {
 }
 
 function tier(row: DefinitionRow, q: RankInput): number {
-	if (row.qualified_name === q.query) return 0;
-	if (q.importedFiles.has(row.file)) return 1;
-	if (q.callerFile && dirname(row.file) === dirname(q.callerFile)) return 2;
-	return 3;
+	if (q.receiver) {
+		// `GitRunner.run()` at the call site: the member outranks a free function
+		// that merely shares the bare name.
+		if (row.qualified_name === `${q.receiver}.${q.query}`) return 0;
+		if (row.qualified_name === q.query) return 1;
+	} else if (row.qualified_name === q.query) return 0;
+	if (q.preferSameFile && q.callerFile && row.file === q.callerFile) return 2;
+	if (q.importedFiles.has(row.file)) return 3;
+	if (q.callerFile && dirname(row.file) === dirname(q.callerFile)) return 4;
+	return 5;
 }
 
 export function rankDefinitions(
