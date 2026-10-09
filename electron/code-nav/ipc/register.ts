@@ -13,6 +13,7 @@ import {
 	WatchWorktreeSchema,
 } from "../../../shared/contracts/commands.js";
 import { ingestCortexStore } from "../ingest/cortex-store-to-mirror.js";
+import { codeNavLog } from "../log.js";
 import type {
 	CortexIndexService,
 	WorktreeKeys,
@@ -62,7 +63,10 @@ async function resolveKeys(
 		payload.worktreeId,
 	);
 	const keys = await deps.cortexKeyResolver.resolve(worktree.path);
-	if (!keys) throw new CortexKeysNotFoundError(worktree.path);
+	if (!keys) {
+		codeNavLog("keys.missing", { worktree: worktree.path });
+		throw new CortexKeysNotFoundError(worktree.path);
+	}
 	return {
 		worktreePath: worktree.path,
 		repoKey: keys.repoKey,
@@ -149,6 +153,7 @@ export function registerCodeNavIpc(deps: CodeNavIpcDeps): () => void {
 	ipcMain.handle("code-nav:watchWorktree", async (_e, raw: unknown) => {
 		const p = WatchWorktreeSchema.parse(raw);
 		const keys = await resolveKeys(deps, p);
+		codeNavLog("watch", { worktree: keys.worktreePath });
 		deps.watcherController.watch(keys, {
 			workspaceId: p.workspaceId,
 			worktreeId: p.worktreeId,
@@ -158,6 +163,7 @@ export function registerCodeNavIpc(deps: CodeNavIpcDeps): () => void {
 	ipcMain.handle("code-nav:unwatchWorktree", async (_e, raw: unknown) => {
 		const p = UnwatchWorktreeSchema.parse(raw);
 		const keys = await resolveKeys(deps, p);
+		codeNavLog("unwatch", { worktree: keys.worktreePath });
 		deps.watcherController.unwatch(keys);
 	});
 

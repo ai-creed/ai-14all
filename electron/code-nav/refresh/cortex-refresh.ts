@@ -12,6 +12,7 @@ import type {
 	CortexIndexService,
 	WorktreeKeys,
 } from "../cortex-index-service.js";
+import { codeNavLog } from "../log.js";
 import type { ResolvedBinary } from "../../../services/plugins/binary-resolver.js";
 import { adaptResolvedExec } from "../../../services/plugins/exec-resolved-binary.js";
 
@@ -67,6 +68,7 @@ export class CortexRefreshController {
 	): Promise<void> {
 		const binary = await this.d.resolveBinary();
 		if (!binary) {
+			codeNavLog("refresh.not-installed", { worktree: keys.worktreePath });
 			reconcileAvailability(this.reconcileDeps(), keys, ids, {
 				unavailable: true,
 				reason: "no-store",
@@ -80,6 +82,11 @@ export class CortexRefreshController {
 			"rehydrate",
 			keys.worktreePath,
 		]);
+		codeNavLog("refresh.spawn", {
+			command: exec.command,
+			args: exec.args,
+			worktree: keys.worktreePath,
+		});
 		let notInstalled = false;
 		try {
 			await new Promise<void>((resolve, reject) => {
@@ -104,11 +111,11 @@ export class CortexRefreshController {
 						reject(err);
 					}
 				});
-				child.on("exit", (code) =>
-					code === 0
-						? resolve()
-						: reject(new Error(stderr || `exit ${code ?? "?"}`)),
-				);
+				child.on("exit", (code) => {
+					codeNavLog("refresh.exit", { code, stderr: stderr.slice(0, 500) });
+					if (code === 0) resolve();
+					else reject(new Error(stderr || `exit ${code ?? "?"}`));
+				});
 			});
 		} catch (err) {
 			this.d.toast(`Code-nav index refresh failed: ${(err as Error).message}`);
@@ -141,6 +148,7 @@ export class CortexRefreshController {
 			keys.worktreeKey,
 		);
 		const result = ingestCortexStore(cortexDbPath, mirrorPath);
+		codeNavLog("ingest", { worktree: keys.worktreePath, result });
 		reconcileAvailability(this.reconcileDeps(), keys, ids, result);
 		return result;
 	}
