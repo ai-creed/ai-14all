@@ -113,6 +113,7 @@ import {
 	WorktreeWatcher,
 	type WatcherKeys,
 } from "../code-nav/watch/worktree-watcher.js";
+import { CortexStoreWatcher } from "../code-nav/watch/cortex-store-watcher.js";
 import { registerCodeNavIpc } from "../code-nav/ipc/register.js";
 import type { WorktreeKeys } from "../code-nav/cortex-index-service.js";
 import type { TerminalEventHandlers } from "../../services/terminals/terminal-service.js";
@@ -922,6 +923,17 @@ export function registerIpcHandlers(
 			void refresh.refresh(entry.keys, entry.ids, changedFiles).catch(() => {});
 		},
 	});
+	const storeWatcher = new CortexStoreWatcher({
+		chokidar: chokidar as unknown as CortexStoreWatcher["opts"]["chokidar"],
+		debounceMs: 500,
+		onChange: (keys) => {
+			const entry = watchKeys.get(keys.worktreePath);
+			if (!entry) return;
+			// Cortex wrote the store (CLI/MCP reindex). Ingest only — never spawn
+			// from here, or an app spawn would re-trigger this watcher.
+			refresh.ingestExisting(entry.keys, entry.ids);
+		},
+	});
 	const disposeCodeNavIpc = registerCodeNavIpc({
 		workspaceRegistry,
 		worktreeService,
@@ -952,10 +964,20 @@ export function registerIpcHandlers(
 				watcher.watch({
 					worktreePath: keys.worktreePath,
 				} satisfies WatcherKeys);
+				storeWatcher.watch(
+					keys,
+					join(cortexCacheRoot, keys.repoKey, `${keys.worktreeKey}.db`),
+				);
+				// Bootstrap only ingests what cortex last wrote. Kick one rehydrate so
+				// the review pane opens on a current index (sub-second no-op when
+				// fresh; writes the store when this worktree was never indexed).
+				// Failures are toasted by the controller.
+				void refresh.refresh(keys, ids).catch(() => {});
 			},
 			unwatch: (keys) => {
 				watchKeys.delete(keys.worktreePath);
 				watcher.unwatch({ worktreePath: keys.worktreePath });
+				storeWatcher.unwatch({ worktreePath: keys.worktreePath });
 			},
 		},
 	});
@@ -966,6 +988,7 @@ export function registerIpcHandlers(
 			terminalService.dispose();
 			disposeCodeNavIpc();
 			watcher.dispose();
+			storeWatcher.dispose();
 			cortexIndex.dispose();
 		},
 		terminalService,
