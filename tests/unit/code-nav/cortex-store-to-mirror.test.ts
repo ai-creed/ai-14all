@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -162,6 +162,48 @@ describe("ingestCortexStore", () => {
 		});
 		expect(ingestCortexStore(cortexDb, mirror)).toMatchObject({
 			skipped: false,
+		});
+	});
+
+	it("re-ingests a dirty-worktree reindex: same fingerprint, newer indexedAt", () => {
+		const cortexDb = fixture();
+		const mirror = join(dir, "mirror.sqlite");
+		ingestCortexStore(cortexDb, mirror);
+		makeCortexFixtureDb(cortexDb, {
+			meta: {
+				fingerprint: "fp1",
+				indexedAt: "2026-06-05T00:00:00Z",
+				dirtyAtIndex: "1",
+			},
+			functions: [{ qualified_name: "added", file: "x.ts", line: 1 }],
+		});
+		expect(ingestCortexStore(cortexDb, mirror)).toMatchObject({
+			skipped: false,
+			functionsCount: 1,
+		});
+		const db = new Database(mirror, { readonly: true });
+		expect(
+			db.prepare("SELECT value FROM meta WHERE key='dirty_at_index'").get(),
+		).toEqual({ value: "1" });
+		db.close();
+	});
+
+	it("re-ingests once when the sidecar predates source_indexed_at, then skips", () => {
+		const cortexDb = fixture();
+		const mirror = join(dir, "mirror.sqlite");
+		ingestCortexStore(cortexDb, mirror);
+		const sidecar = mirror.replace(/\.sqlite$/, ".meta.json");
+		const legacy = JSON.parse(readFileSync(sidecar, "utf8")) as Record<
+			string,
+			unknown
+		>;
+		delete legacy.source_indexed_at;
+		writeFileSync(sidecar, JSON.stringify(legacy));
+		expect(ingestCortexStore(cortexDb, mirror)).toMatchObject({
+			skipped: false,
+		});
+		expect(ingestCortexStore(cortexDb, mirror)).toMatchObject({
+			skipped: true,
 		});
 	});
 

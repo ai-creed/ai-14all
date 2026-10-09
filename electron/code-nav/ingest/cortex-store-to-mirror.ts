@@ -50,11 +50,16 @@ export function ingestCortexStore(
 		try {
 			const sidecar = JSON.parse(readFileSync(sidecarPath, "utf8")) as {
 				source_fingerprint?: string;
+				source_indexed_at?: string;
 				schema_version?: number;
 				functions_count?: number;
 			};
+			// Cortex rewrites a dirty worktree under the SAME fingerprint (HEAD
+			// sha), so fingerprint alone would skip every uncommitted edit.
+			// indexedAt moves on every write.
 			if (
 				sidecar.source_fingerprint === meta.fingerprint &&
+				sidecar.source_indexed_at === meta.indexedAt &&
 				sidecar.schema_version === CODE_NAV_SCHEMA_VERSION
 			)
 				return { skipped: true, functionsCount: sidecar.functions_count ?? 0 };
@@ -162,6 +167,7 @@ export function ingestCortexStore(
 				{
 					schema_version: CODE_NAV_SCHEMA_VERSION,
 					source_fingerprint: meta.fingerprint,
+					source_indexed_at: meta.indexedAt,
 					ingested_at: new Date().toISOString(),
 					functions_count: graph.functions.length,
 				},
