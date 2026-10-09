@@ -3,6 +3,7 @@ import {
 	FindCalleesSchema,
 	FindCallersSchema,
 	FindDefinitionsSchema,
+	FindReferencesSchema,
 	GetFileImportsSchema,
 	GetWorktreeStatusSchema,
 	ListFilesNavSchema,
@@ -96,6 +97,13 @@ export function registerCodeNavIpc(deps: CodeNavIpcDeps): () => void {
 		return deps.cortexIndex.findCallers(keys, { fnId: p.fnId });
 	});
 
+	ipcMain.handle("code-nav:findReferences", async (_e, raw: unknown) => {
+		const p = FindReferencesSchema.parse(raw);
+		if (!deps.isCortexEnabled()) return [];
+		const keys = await resolveKeys(deps, p);
+		return deps.cortexIndex.findReferences(keys, { fnId: p.fnId });
+	});
+
 	ipcMain.handle("code-nav:searchSymbols", async (_e, raw: unknown) => {
 		const p = SearchSymbolsSchema.parse(raw);
 		if (!deps.isCortexEnabled()) return [];
@@ -169,6 +177,7 @@ export function registerCodeNavIpc(deps: CodeNavIpcDeps): () => void {
 			"code-nav:findDefinitions",
 			"code-nav:findCallees",
 			"code-nav:findCallers",
+			"code-nav:findReferences",
 			"code-nav:searchSymbols",
 			"code-nav:getFileImports",
 			"code-nav:getWorktreeStatus",

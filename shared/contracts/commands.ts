@@ -861,6 +861,11 @@ export type Ai14AllDesktopApi = {
 			worktreeId: string;
 			fnId: number;
 		}): Promise<DefinitionRowPayload[]>;
+		findReferences(args: {
+			workspaceId: string;
+			worktreeId: string;
+			fnId: number;
+		}): Promise<ReferenceRowPayload[]>;
 		searchSymbols(args: {
 			workspaceId: string;
 			worktreeId: string;
@@ -950,6 +955,21 @@ export const FindCalleesSchema = z
 export const FindCallersSchema = z
 	.object({ ...worktreeIdentShape, fnId: z.number().int().nonnegative() })
 	.strict();
+export const FindReferencesSchema = z
+	.object({ ...worktreeIdentShape, fnId: z.number().int().nonnegative() })
+	.strict();
+
+export const ReferenceRowSchema = z.object({
+	file: z.string(),
+	line: z.number().int(),
+	col: z.number().int(),
+	end_line: z.number().int(),
+	end_col: z.number().int(),
+	kind: z.string(),
+	resolved: z.number().int(),
+	caller_qualified_name: z.string(),
+});
+export type ReferenceRowPayload = z.infer<typeof ReferenceRowSchema>;
 
 export const SearchSymbolsSchema = z
 	.object({

@@ -32,6 +32,7 @@ function setup(opts: { cortexEnabled?: boolean } = {}) {
 		searchSymbols: vi.fn(),
 		findCallees: vi.fn(),
 		findCallers: vi.fn(),
+		findReferences: vi.fn().mockReturnValue([]),
 		getFileImports: vi.fn(),
 		getWorktreeStatus: vi.fn(),
 		listFiles: vi.fn(),
@@ -233,6 +234,31 @@ describe("code-nav IPC trust boundary", () => {
 		expect(cortexIndex.findDefinitions).toHaveBeenCalledWith(fakeKeys, {
 			name: "foo",
 			callerFile: undefined,
+		});
+	});
+
+	it("code-nav:findReferences validates fnId and forwards to cortexIndex", async () => {
+		const { dispose, cortexIndex } = setup();
+		teardown = dispose;
+		const invoke = (
+			ipcMain as unknown as {
+				__invoke: (ch: string, raw: unknown) => Promise<unknown>;
+			}
+		).__invoke;
+		await expect(
+			invoke("code-nav:findReferences", {
+				workspaceId: "ws1",
+				worktreeId: "wt1",
+				fnId: -1,
+			}),
+		).rejects.toThrow();
+		await invoke("code-nav:findReferences", {
+			workspaceId: "ws1",
+			worktreeId: "wt1",
+			fnId: 3,
+		});
+		expect(cortexIndex.findReferences).toHaveBeenCalledWith(fakeKeys, {
+			fnId: 3,
 		});
 	});
 

@@ -643,6 +643,9 @@ const api: Ai14AllDesktopApi = {
 		findCallers(args) {
 			return ipcRenderer.invoke("code-nav:findCallers", args);
 		},
+		findReferences(args) {
+			return ipcRenderer.invoke("code-nav:findReferences", args);
+		},
 		searchSymbols(args) {
 			return ipcRenderer.invoke("code-nav:searchSymbols", args);
 		},
