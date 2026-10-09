@@ -848,6 +848,8 @@ export type Ai14AllDesktopApi = {
 			worktreeId: string;
 			name: string;
 			callerFile?: string;
+			receiver?: string;
+			preferSameFile?: boolean;
 		}): Promise<DefinitionRowPayload[]>;
 		findCallees(args: {
 			workspaceId: string;
@@ -937,6 +939,8 @@ export const FindDefinitionsSchema = z
 		...worktreeIdentShape,
 		name: z.string().min(1).max(256),
 		callerFile: z.string().max(1024).optional(),
+		receiver: z.string().min(1).max(256).optional(),
+		preferSameFile: z.boolean().optional(),
 	})
 	.strict();
 

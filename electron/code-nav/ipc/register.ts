@@ -77,6 +77,8 @@ export function registerCodeNavIpc(deps: CodeNavIpcDeps): () => void {
 		return deps.cortexIndex.findDefinitions(keys, {
 			name: p.name,
 			callerFile: p.callerFile,
+			receiver: p.receiver,
+			preferSameFile: p.preferSameFile,
 		});
 	});
 

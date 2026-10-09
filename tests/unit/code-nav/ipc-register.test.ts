@@ -235,6 +235,29 @@ describe("code-nav IPC trust boundary", () => {
 			callerFile: undefined,
 		});
 	});
+
+	it("forwards receiver and preferSameFile to cortexIndex.findDefinitions", async () => {
+		const { dispose, cortexIndex } = setup();
+		teardown = dispose;
+		await (
+			ipcMain as unknown as {
+				__invoke: (ch: string, raw: unknown) => Promise<unknown>;
+			}
+		).__invoke("code-nav:findDefinitions", {
+			workspaceId: "ws1",
+			worktreeId: "wt1",
+			name: "run",
+			callerFile: "src/a.ts",
+			receiver: "GitRunner",
+			preferSameFile: false,
+		});
+		expect(cortexIndex.findDefinitions).toHaveBeenCalledWith(fakeKeys, {
+			name: "run",
+			callerFile: "src/a.ts",
+			receiver: "GitRunner",
+			preferSameFile: false,
+		});
+	});
 });
 
 describe("code-nav:e2eIngest seam", () => {
