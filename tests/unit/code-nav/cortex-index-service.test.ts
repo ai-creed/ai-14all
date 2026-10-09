@@ -135,6 +135,38 @@ describe("CortexIndexService", () => {
 		expect(callers.some((c) => c.qualified_name === "render")).toBe(true);
 	});
 
+	it("findReferences returns call sites, resolved first, bare-name matches flagged", () => {
+		const def = svc.findDefinitions(wt, { name: "parseConfig" })[0];
+		const refs = svc.findReferences(wt, { fnId: def.id });
+		// render → parseConfig carries no site, so it falls back to the caller's
+		// declaration line.
+		expect(refs).toEqual([
+			{
+				file: "src/page.ts",
+				line: 5,
+				col: 1,
+				end_line: 5,
+				end_col: 1,
+				kind: "call",
+				resolved: 1,
+				caller_qualified_name: "render",
+			},
+		]);
+		const parse = svc.findDefinitions(wt, { name: "parse" })[0];
+		expect(svc.findReferences(wt, { fnId: parse.id })).toEqual([
+			{
+				file: "src/page.ts",
+				line: 8,
+				col: 5,
+				end_line: 8,
+				end_col: 20,
+				kind: "method",
+				resolved: 0,
+				caller_qualified_name: "render",
+			},
+		]);
+	});
+
 	it("getFileImports returns imported files", () => {
 		const out = svc.getFileImports(wt, { file: "src/page.ts" });
 		expect(out).toEqual(["src/utils.ts"]);

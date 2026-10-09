@@ -10,6 +10,29 @@ export interface WorktreeKeys {
 	worktreeKey: string;
 }
 
+export interface ReferenceRow {
+	file: string;
+	line: number;
+	col: number;
+	end_line: number;
+	end_col: number;
+	kind: string;
+	/** 1 = calls.to_id matched the function; 0 = bare-name fallback. */
+	resolved: number;
+	caller_qualified_name: string;
+}
+
+// Shared projection for findReferences: a call site in the caller's file,
+// falling back to the caller's declaration start when cortex recorded no site.
+const REFERENCE_SELECT = `
+	SELECT f.file AS file,
+	       COALESCE(c.site_line, f.line) AS line,
+	       COALESCE(c.site_col, f.col, 1) AS col,
+	       COALESCE(c.site_end_line, c.site_line, f.line) AS end_line,
+	       COALESCE(c.site_end_col, c.site_col, f.col, 1) AS end_col,
+	       c.kind AS kind,
+	       f.qualified_name AS caller_qualified_name`;
+
 export interface CortexIndexServiceOptions {
 	cacheRoot: string;
 	handleIdleMs?: number;
@@ -158,6 +181,33 @@ export class CortexIndexService {
 			.all(def.bare_name) as DefinitionRow[];
 		const seen = new Set(direct.map((d) => d.id));
 		return [...direct, ...bareCallers.filter((r) => !seen.has(r.id))];
+	}
+
+	/**
+	 * Call sites that reference a function: edges resolved to its id first, then
+	 * unresolved `::name` edges that share its bare name (flagged resolved = 0).
+	 * Edges recorded without a site fall back to the caller's declaration start.
+	 */
+	findReferences(keys: WorktreeKeys, q: { fnId: number }): ReferenceRow[] {
+		const db = this.open(keys);
+		const direct = db
+			.prepare(
+				`${REFERENCE_SELECT}, 1 AS resolved FROM calls c JOIN functions f ON c.from_id = f.id WHERE c.to_id = ?`,
+			)
+			.all(q.fnId) as ReferenceRow[];
+		const def = db
+			.prepare("SELECT bare_name FROM functions WHERE id = ?")
+			.get(q.fnId) as { bare_name: string } | undefined;
+		const bare = def
+			? (db
+					.prepare(
+						`${REFERENCE_SELECT}, 0 AS resolved FROM calls c JOIN functions f ON c.from_id = f.id WHERE c.to_id IS NULL AND c.to_bare_name = ?`,
+					)
+					.all(def.bare_name) as ReferenceRow[])
+			: [];
+		const byPos = (a: ReferenceRow, b: ReferenceRow) =>
+			a.file.localeCompare(b.file) || a.line - b.line || a.col - b.col;
+		return [...direct.sort(byPos), ...bare.sort(byPos)];
 	}
 
 	searchSymbols(
