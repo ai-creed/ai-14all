@@ -6,7 +6,12 @@ export type WorktreeRef = { workspaceId: string; worktreeId: string };
 export const codeNavClient = {
 	findDefinitions: (
 		ref: WorktreeRef,
-		args: { name: string; callerFile?: string },
+		args: {
+			name: string;
+			callerFile?: string;
+			receiver?: string;
+			preferSameFile?: boolean;
+		},
 	) => window.ai14all.codeNav.findDefinitions({ ...ref, ...args }),
 	findCallers: (ref: WorktreeRef, args: { fnId: number }) =>
 		window.ai14all.codeNav.findCallers({ ...ref, ...args }),

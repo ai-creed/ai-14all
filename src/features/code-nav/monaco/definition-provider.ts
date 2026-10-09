@@ -7,6 +7,7 @@ import {
 	buildDefinitionLocations,
 	type DefRow,
 } from "./build-definition-locations.js";
+import { receiverHint } from "./receiver-hint.js";
 
 // Cache the cortex rows (cheap structural data), not Monaco Locations: we
 // re-provision models on every call so a peek never references a model the LRU
@@ -28,10 +29,16 @@ export const definitionProvider: monaco.languages.DefinitionProvider = {
 		const cached = cache.get(key);
 		let rows: DefRow[] | undefined = cached?.rows;
 		if (!cached || Date.now() - cached.at >= TTL_MS) {
+			// `runner.run` / `this.run`: let the main process rank the member
+			// definition ahead of a same-named free function.
+			const hint = receiverHint(
+				model.getLineContent(position.lineNumber),
+				word.startColumn,
+			);
 			try {
 				rows = await codeNavClient.findDefinitions(
 					{ workspaceId: ref.workspaceId, worktreeId: ref.worktreeId },
-					{ name: word.word, callerFile },
+					{ name: word.word, callerFile, ...hint },
 				);
 			} catch {
 				return null;
