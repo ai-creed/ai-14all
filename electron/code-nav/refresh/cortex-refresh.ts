@@ -31,9 +31,26 @@ export interface CortexRefreshDeps {
 	resolveBinary: () => Promise<ResolvedBinary | null>;
 }
 
+// How long a resolved (or not-found) binary is trusted before re-probing.
+// resolveBinary spawns an interactive login shell, so it must not run on every
+// 500 ms save burst; a change to the plugin's installPath takes effect within
+// this window, and an ENOENT on spawn drops the memo immediately.
+const BINARY_MEMO_MS = 5 * 60_000;
+
 export class CortexRefreshController {
 	private running = new Map<string, Promise<void>>();
+	private binaryMemo: { binary: ResolvedBinary | null; at: number } | null =
+		null;
 	constructor(private readonly d: CortexRefreshDeps) {}
+
+	private async resolveBinaryMemoized(): Promise<ResolvedBinary | null> {
+		const now = Date.now();
+		if (this.binaryMemo && now - this.binaryMemo.at < BINARY_MEMO_MS)
+			return this.binaryMemo.binary;
+		const binary = await this.d.resolveBinary();
+		this.binaryMemo = { binary, at: now };
+		return binary;
+	}
 
 	async refresh(
 		keys: WorktreeKeys,
@@ -66,7 +83,7 @@ export class CortexRefreshController {
 		ids: { workspaceId: string; worktreeId: string },
 		_changedFiles?: string[],
 	): Promise<void> {
-		const binary = await this.d.resolveBinary();
+		const binary = await this.resolveBinaryMemoized();
 		if (!binary) {
 			codeNavLog("refresh.not-installed", { worktree: keys.worktreePath });
 			reconcileAvailability(this.reconcileDeps(), keys, ids, {
@@ -104,7 +121,9 @@ export class CortexRefreshController {
 				child.on("error", (err: NodeJS.ErrnoException) => {
 					if (err.code === "ENOENT") {
 						// ai-cortex not installed / not on PATH: a capability the user
-						// does not have, not a hard error. Route to the disable path.
+						// does not have, not a hard error. Route to the disable path and
+						// forget the memoized path so the next refresh re-resolves.
+						this.binaryMemo = null;
 						notInstalled = true;
 						resolve();
 					} else {

@@ -159,6 +159,29 @@ describe("CortexRefreshController", () => {
 		expect(toast).not.toHaveBeenCalled();
 	});
 
+	it("memoizes the resolved binary across refreshes and re-resolves after ENOENT", async () => {
+		const resolveBinary = vi.fn(async () => ({
+			command: "/opt/homebrew/bin/ai-cortex",
+			prefixArgs: [] as string[],
+		}));
+		let attempt = 0;
+		spawnMock.mockImplementation(() => {
+			attempt += 1;
+			if (attempt === 3) return makeChild({ errorCode: "ENOENT" });
+			writeCortexDb(`v${attempt}`);
+			return makeChild({ exitCode: 0 });
+		});
+		const { refresh } = controller({ resolveBinary });
+		await refresh.refresh(keys, ids);
+		await refresh.refresh(keys, ids);
+		expect(resolveBinary).toHaveBeenCalledTimes(1);
+		// Third refresh: the cached path vanished (ENOENT) → drop the memo…
+		await refresh.refresh(keys, ids);
+		// …so the fourth refresh resolves again.
+		await refresh.refresh(keys, ids);
+		expect(resolveBinary).toHaveBeenCalledTimes(2);
+	});
+
 	it("dev-checkout binaries keep their prefix args", async () => {
 		spawnMock.mockImplementation(() => {
 			writeCortexDb("v3");
