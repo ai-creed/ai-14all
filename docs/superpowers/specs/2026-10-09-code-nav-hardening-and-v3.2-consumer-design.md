@@ -1,6 +1,6 @@
 # Code-Nav Hardening and Contract v3.2 Consumer — Design
 
-Status: Design (pending approval)
+Status: Phase 1 implemented on branch `code-nav-hardening` (2026-10-09, plan `docs/superpowers/plans/2026-10-09-code-nav-hardening.md`); Phase 2 waits on ai-cortex contract v3.2
 Date: 2026-10-09
 Scope: `electron/code-nav/**`, `src/features/code-nav/**`, `shared/contracts/commands.ts` (code-nav section), `tests/unit/code-nav/**`, `tests/e2e/code-nav.test.ts`
 Companion (upstream side): `2026-10-09-code-nav-index-contract-v3.2-upstream-request.md`
