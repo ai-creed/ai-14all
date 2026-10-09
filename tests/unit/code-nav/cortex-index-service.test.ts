@@ -46,6 +46,15 @@ describe("CortexIndexService", () => {
 					to_key: "::unknownHelper",
 					kind: "call",
 				},
+				{
+					from_key: "src/page.ts::render",
+					to_key: "::parse",
+					kind: "method",
+					site_line: 8,
+					site_col: 5,
+					site_end_line: 8,
+					site_end_col: 20,
+				},
 			],
 			imports: [{ from_path: "src/page.ts", to_path: "src/utils.ts" }],
 			files: [

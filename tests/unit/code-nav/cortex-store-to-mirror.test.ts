@@ -32,9 +32,12 @@ describe("ingestCortexStore", () => {
 				},
 				{ qualified_name: "render", file: "src/page.ts", line: 5, exported: 1 },
 				{
-					qualified_name: "Cli::parse",
+					qualified_name: "Cli.parse",
 					file: "src/utils.ts",
 					line: 40,
+					col: 3,
+					end_line: 44,
+					end_col: 4,
 					is_declaration_only: 1,
 				},
 			],
@@ -53,7 +56,16 @@ describe("ingestCortexStore", () => {
 					site_line: 7,
 					site_col: 3,
 				},
-				{ from_key: "src/utils.ts::Cli::parse", to_key: "::Set", kind: "new" },
+				{ from_key: "src/utils.ts::Cli.parse", to_key: "::Set", kind: "new" },
+				{
+					from_key: "src/page.ts::render",
+					to_key: "::parse",
+					kind: "method",
+					site_line: 8,
+					site_col: 5,
+					site_end_line: 8,
+					site_end_col: 20,
+				},
 			],
 			imports: [{ from_path: "src/page.ts", to_path: "src/utils.ts" }],
 			files: [
@@ -73,7 +85,7 @@ describe("ingestCortexStore", () => {
 		expect(db.prepare("SELECT COUNT(*) c FROM functions").get()).toEqual({
 			c: 3,
 		});
-		expect(db.prepare("SELECT COUNT(*) c FROM calls").get()).toEqual({ c: 3 });
+		expect(db.prepare("SELECT COUNT(*) c FROM calls").get()).toEqual({ c: 4 });
 		expect(db.prepare("SELECT COUNT(*) c FROM imports").get()).toEqual({
 			c: 1,
 		});
@@ -87,28 +99,23 @@ describe("ingestCortexStore", () => {
 		db.close();
 	});
 
-	it("derives bare_name (incl. nested) and carries function ranges", () => {
+	it("derives bare_name from the last '.' of qualified_name (cortex uses '.' for Class.method)", () => {
 		const db = new Database(ingestTo(fixture(), dir), { readonly: true });
 		const cli = db
 			.prepare(
-				"SELECT bare_name, col, end_line FROM functions WHERE qualified_name='Cli::parse'",
+				"SELECT bare_name, col, end_line FROM functions WHERE qualified_name='Cli.parse'",
 			)
 			.get() as {
 			bare_name: string;
 			col: number | null;
 			end_line: number | null;
 		};
-		expect(cli.bare_name).toBe("parse");
+		expect(cli).toEqual({ bare_name: "parse", col: 3, end_line: 44 });
 		const pc = db
 			.prepare(
 				"SELECT bare_name, col, end_line, end_col FROM functions WHERE qualified_name='parseConfig'",
 			)
-			.get() as {
-			bare_name: string;
-			col: number;
-			end_line: number;
-			end_col: number;
-		};
+			.get();
 		expect(pc).toMatchObject({
 			bare_name: "parseConfig",
 			col: 1,
@@ -132,7 +139,13 @@ describe("ingestCortexStore", () => {
 		expect(rows[0].site_line).toBe(6);
 		expect(rows[1].to_id).toBeNull();
 		expect(rows[1].to_bare_name).toBe("unknownHelper");
+		expect(rows).toHaveLength(4);
 		expect(rows[2].to_bare_name).toBe("Set");
+		expect(rows[3]).toMatchObject({
+			to_id: null,
+			to_bare_name: "parse",
+			site_line: 8,
+		});
 		db.close();
 	});
 

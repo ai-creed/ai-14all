@@ -15,9 +15,18 @@ export type IngestResult =
 	  }
 	| { unavailable?: false; skipped: boolean; functionsCount: number };
 
-function bareName(qualified: string): string {
-	const idx = qualified.lastIndexOf("::");
-	return idx >= 0 ? qualified.slice(idx + 2) : qualified;
+/**
+ * Bare identifier for a cortex name. Accepts either a qualified name
+ * (`parseConfig`, `Cli.parse`) or a call key (`src/a.ts::Cli.parse`, `::Set`).
+ * Cortex joins containers with '.', and `::` separates the file from the
+ * qualified name in call keys — so strip the file first, then take the text
+ * after the last '.'.
+ */
+function bareName(nameOrKey: string): string {
+	const sep = nameOrKey.lastIndexOf("::");
+	const qualified = sep >= 0 ? nameOrKey.slice(sep + 2) : nameOrKey;
+	const dot = qualified.lastIndexOf(".");
+	return dot >= 0 ? qualified.slice(dot + 1) : qualified;
 }
 
 export function ingestCortexStore(
