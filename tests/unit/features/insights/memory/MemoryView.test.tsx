@@ -131,6 +131,14 @@ describe("MemoryView", () => {
 		expect(screen.getByTestId("memory-view")).toBeInTheDocument();
 	});
 
+	it("draws the baseline the data hook reports", () => {
+		const { container, unmount } = renderView({ baselineBytes: 0 });
+		expect(container.querySelector(".mem-base-label")).toBeNull();
+		unmount();
+		const view = renderView({ baselineBytes: 83 * MB });
+		expect(view.container.querySelector(".mem-base-label")).not.toBeNull();
+	});
+
 	it("loading shows only the loading line", () => {
 		renderView({ status: "loading", points: [], findings: [] });
 		expectOnlyState("loading");

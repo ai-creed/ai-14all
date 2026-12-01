@@ -25,13 +25,6 @@ import { MemoryProcesses } from "./MemoryProcesses.js";
 import { MemoryRunChart } from "./MemoryRunChart.js";
 import { MemoryTerminalTable } from "./MemoryTerminalTable.js";
 
-/**
- * Mirrors `ELECTRON_BASELINE_BYTES` in services/insights/memory/memory-queries.ts
- * (83 MiB). The series read returns it as `baselineBytes`, but the data hook
- * does not expose it and the renderer cannot import from services/.
- */
-const ELECTRON_BASELINE_BYTES = 83 * 2 ** 20;
-
 function signed(bytes: number): string {
 	return (bytes < 0 ? "−" : "+") + formatBytes(Math.abs(bytes));
 }
@@ -145,7 +138,7 @@ function Chart({ data }: { data: MemoryViewData }): React.ReactElement {
 			points={data.points}
 			typical={data.typical}
 			findings={data.findings}
-			baselineBytes={ELECTRON_BASELINE_BYTES}
+			baselineBytes={data.baselineBytes}
 			range={data.range}
 			onRange={data.setRange}
 			runs={data.runs}
