@@ -1,0 +1,419 @@
+import { Terminal } from "xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "xterm-addon-search";
+import { TERMINAL_SCROLLBACK_ROWS } from "../../../../shared/constants/terminal-geometry";
+import { terminals } from "../../../lib/desktop-client";
+import { logRendererShellEvent } from "./shell-event-logger";
+import { whenMeasured, type FrameScheduler } from "./when-measured";
+
+export const PARKING_HOST_ATTR = "data-terminal-parking-host";
+export const HARD_CAP_BYTES = 256 * 1024;
+export const TERMINAL_FONT_FAMILY =
+	'"AI14All Terminal Powerline", "Meslo LG M DZ for Powerline", "Meslo LG M for Powerline", "Hack", ui-monospace, Menlo, Monaco, monospace';
+
+export type DesktopTerminals = typeof terminals;
+
+export type AttachHandle = {
+	readonly token: symbol;
+	readonly sessionId: string;
+	readonly term: Terminal;
+	readonly fitAddon: FitAddon;
+	readonly lastTitle: string | null;
+	ensureSearchAddon(): SearchAddon;
+	whenMeasured(run: () => void): () => void;
+};
+
+export type TerminalRegistryDeps = {
+	createTerminal(): { term: Terminal; fitAddon: FitAddon };
+	client: Pick<
+		DesktopTerminals,
+		"sendInput" | "onWatchState" | "getWatchState"
+	>;
+	document: Document;
+	frames: FrameScheduler;
+	log(event: string, data: Record<string, unknown>): void;
+	/** Publish `window.__ai14allTerminalRegistry` when `window.__ai14allE2eTerminalDebug === true`. */
+	publishE2eSeam?: boolean;
+};
+
+export type TerminalDebugEntry = {
+	sessionId: string;
+	createdBy: "write" | "attach";
+	writtenChars: number;
+	parked: boolean;
+	attachedEver: boolean;
+	measuredEver: boolean;
+	attached: boolean;
+};
+
+export type TerminalRegistry = {
+	start(): void;
+	write(sessionId: string, data: string): void;
+	flush(sessionId: string): Promise<void>;
+	attach(sessionId: string, container: HTMLElement): AttachHandle;
+	detach(handle: AttachHandle): void;
+	isCurrent(handle: AttachHandle): boolean;
+	release(sessionId: string): void;
+	has(sessionId: string): boolean;
+	debugEntries(): TerminalDebugEntry[];
+	setAttachHold(on: boolean): void;
+};
+
+type Measurement = { start(): void; cancel(): void };
+
+type TerminalEntry = {
+	sessionId: string;
+	term: Terminal;
+	fitAddon: FitAddon;
+	searchAddon: SearchAddon | null;
+	attachedTo: symbol | null;
+	container: HTMLElement | null;
+	/** The current attach is held (e2e seam): element stays parked, measurements wait. */
+	held: boolean;
+	measurements: Set<Measurement>;
+	lastTitle: string | null;
+	pending: string;
+	rafId: number | null;
+	disposed: boolean;
+	createdBy: "write" | "attach";
+	writtenChars: number;
+	attachedEver: boolean;
+	measuredEver: boolean;
+};
+
+type E2eWindow = Window & {
+	__ai14allE2eTerminalDebug?: boolean;
+	__ai14allTerminalRegistry?: {
+		entries: TerminalRegistry["debugEntries"];
+		holdAttach: TerminalRegistry["setAttachHold"];
+	};
+};
+
+export function createTerminalRegistry(
+	deps: TerminalRegistryDeps,
+): TerminalRegistry {
+	const entries = new Map<string, TerminalEntry>();
+	const released = new Set<string>();
+	let parkingHost: HTMLElement | null = null;
+	let attachHold = false;
+	let heldQueue: Array<{ entry: TerminalEntry; token: symbol }> = [];
+
+	const ensureParkingHost = (): HTMLElement => {
+		if (parkingHost) return parkingHost;
+		const host = deps.document.createElement("div");
+		host.setAttribute("aria-hidden", "true");
+		host.setAttribute(PARKING_HOST_ATTR, "");
+		host.style.display = "none";
+		deps.document.body.appendChild(host);
+		parkingHost = host;
+		publishE2eSeamIfEnabled();
+		return host;
+	};
+
+	const publishE2eSeamIfEnabled = () => {
+		if (!deps.publishE2eSeam) return;
+		const win = deps.document.defaultView as E2eWindow | null;
+		if (win?.__ai14allE2eTerminalDebug !== true) return;
+		win.__ai14allTerminalRegistry = {
+			entries: () => registry.debugEntries(),
+			holdAttach: (on) => registry.setAttachHold(on),
+		};
+	};
+
+	const park = (entry: TerminalEntry) => {
+		const element = entry.term.element;
+		const host = ensureParkingHost();
+		if (element && element.parentElement !== host) host.appendChild(element);
+	};
+
+	const cancelMeasurements = (entry: TerminalEntry) => {
+		for (const m of entry.measurements) m.cancel();
+		entry.measurements.clear();
+	};
+
+	const disposeEntry = (entry: TerminalEntry) => {
+		entry.disposed = true;
+		if (entry.rafId !== null) {
+			deps.frames.cancel(entry.rafId);
+			entry.rafId = null;
+		}
+		entry.pending = "";
+		cancelMeasurements(entry);
+		entries.delete(entry.sessionId);
+		entry.term.dispose();
+	};
+
+	const drain = (entry: TerminalEntry) => {
+		if (entry.rafId !== null) {
+			deps.frames.cancel(entry.rafId);
+			entry.rafId = null;
+		}
+		if (entry.disposed || !entry.pending) return;
+		const out = entry.pending;
+		entry.pending = "";
+		entry.writtenChars += out.length;
+		entry.term.write(out);
+	};
+
+	const createEntry = (
+		sessionId: string,
+		createdBy: TerminalEntry["createdBy"],
+	): TerminalEntry => {
+		const host = ensureParkingHost();
+		const { term, fitAddon } = deps.createTerminal();
+		const entry: TerminalEntry = {
+			sessionId,
+			term,
+			fitAddon,
+			searchAddon: null,
+			attachedTo: null,
+			container: null,
+			held: false,
+			measurements: new Set(),
+			lastTitle: null,
+			pending: "",
+			rafId: null,
+			disposed: false,
+			createdBy,
+			writtenChars: 0,
+			attachedEver: false,
+			measuredEver: false,
+		};
+		term.open(host);
+		term.onData((data) => {
+			deps.client.sendInput(sessionId, data).catch(() => {
+				// session may have exited — ignore
+			});
+		});
+		term.onTitleChange((title) => {
+			entry.lastTitle = title;
+		});
+		entries.set(sessionId, entry);
+		return entry;
+	};
+
+	const observeContainerResize = (
+		container: HTMLElement,
+		cb: () => void,
+	): (() => void) => {
+		const Observer = globalThis.ResizeObserver;
+		if (!Observer) return () => {};
+		// observe() always delivers one initial callback; it is not a size change,
+		// and treating it as one would re-arm immediately after every exhaustion.
+		let initialSkipped = false;
+		const observer = new Observer(() => {
+			if (!initialSkipped) {
+				initialSkipped = true;
+				return;
+			}
+			cb();
+		});
+		observer.observe(container);
+		return () => observer.disconnect();
+	};
+
+	const makeHandle = (
+		entry: TerminalEntry,
+		token: symbol,
+		container: HTMLElement,
+	): AttachHandle => {
+		let deferredLogged = false;
+		const handle: AttachHandle = {
+			token,
+			sessionId: entry.sessionId,
+			term: entry.term,
+			fitAddon: entry.fitAddon,
+			get lastTitle() {
+				return entry.lastTitle;
+			},
+			ensureSearchAddon() {
+				if (entry.searchAddon) return entry.searchAddon;
+				// Proposed API only on first use keeps idle terminals off xterm's
+				// decoration init path (it raced renderer init across many panes).
+				entry.term.options.allowProposedApi = true;
+				const addon = new SearchAddon();
+				entry.term.loadAddon(addon);
+				entry.searchAddon = addon;
+				return addon;
+			},
+			whenMeasured(run) {
+				if (entry.disposed || entry.attachedTo !== token) return () => {};
+				let cancelPoll: (() => void) | null = null;
+				const measurement: Measurement = {
+					start() {
+						cancelPoll = whenMeasured({
+							proposeDimensions: () => entry.fitAddon.proposeDimensions(),
+							onRender: (cb) => entry.term.onRender(cb),
+							observeResize: (cb) => observeContainerResize(container, cb),
+							frames: deps.frames,
+							onDeferred: () => {
+								if (deferredLogged) return;
+								deferredLogged = true;
+								deps.log("terminal-measure-deferred", {
+									terminalSessionId: entry.sessionId,
+								});
+							},
+							run: () => {
+								entry.measurements.delete(measurement);
+								entry.measuredEver = true;
+								run();
+							},
+						});
+					},
+					cancel() {
+						cancelPoll?.();
+						cancelPoll = null;
+					},
+				};
+				entry.measurements.add(measurement);
+				if (!entry.held) measurement.start();
+				return () => {
+					measurement.cancel();
+					entry.measurements.delete(measurement);
+				};
+			},
+		};
+		return handle;
+	};
+
+	const completeAttach = (entry: TerminalEntry) => {
+		if (!entry.container || !entry.term.element) return;
+		entry.held = false;
+		entry.container.appendChild(entry.term.element);
+		entry.attachedEver = true;
+		for (const m of entry.measurements) m.start();
+	};
+
+	const registry: TerminalRegistry = {
+		start() {
+			ensureParkingHost();
+		},
+
+		write(sessionId, data) {
+			if (released.has(sessionId)) return;
+			const entry = entries.get(sessionId) ?? createEntry(sessionId, "write");
+			entry.pending += data;
+			if (entry.pending.length >= HARD_CAP_BYTES) {
+				drain(entry);
+				return;
+			}
+			if (entry.rafId === null) {
+				entry.rafId = deps.frames.request(() => {
+					entry.rafId = null;
+					drain(entry);
+				});
+			}
+		},
+
+		flush(sessionId) {
+			const entry = entries.get(sessionId);
+			if (!entry || entry.disposed) return Promise.resolve();
+			drain(entry);
+			return new Promise((resolve) => entry.term.write("", resolve));
+		},
+
+		attach(sessionId, container) {
+			if (released.has(sessionId)) {
+				throw new Error("terminal-registry: session released");
+			}
+			const entry = entries.get(sessionId) ?? createEntry(sessionId, "attach");
+			cancelMeasurements(entry);
+			const token = Symbol(sessionId);
+			entry.attachedTo = token;
+			entry.container = container;
+			if (attachHold) {
+				entry.held = true;
+				park(entry);
+				heldQueue.push({ entry, token });
+			} else {
+				completeAttach(entry);
+			}
+			return makeHandle(entry, token, container);
+		},
+
+		detach(handle) {
+			const entry = entries.get(handle.sessionId);
+			if (!entry || entry.attachedTo !== handle.token) return;
+			cancelMeasurements(entry);
+			heldQueue = heldQueue.filter((h) => h.token !== handle.token);
+			entry.attachedTo = null;
+			entry.container = null;
+			entry.held = false;
+			park(entry);
+			if (released.has(entry.sessionId)) disposeEntry(entry);
+		},
+
+		isCurrent(handle) {
+			const entry = entries.get(handle.sessionId);
+			return !!entry && !entry.disposed && entry.attachedTo === handle.token;
+		},
+
+		release(sessionId) {
+			released.add(sessionId);
+			const entry = entries.get(sessionId);
+			if (!entry || entry.attachedTo !== null) return;
+			disposeEntry(entry);
+		},
+
+		has(sessionId) {
+			return entries.has(sessionId);
+		},
+
+		debugEntries() {
+			return [...entries.values()].map((entry) => ({
+				sessionId: entry.sessionId,
+				createdBy: entry.createdBy,
+				writtenChars: entry.writtenChars,
+				parked:
+					parkingHost !== null &&
+					entry.term.element?.parentElement === parkingHost,
+				attachedEver: entry.attachedEver,
+				measuredEver: entry.measuredEver,
+				attached: entry.attachedTo !== null,
+			}));
+		},
+
+		setAttachHold(on) {
+			attachHold = on;
+			if (on) return;
+			const queue = heldQueue;
+			heldQueue = [];
+			for (const { entry, token } of queue) {
+				if (entry.disposed || entry.attachedTo !== token) continue;
+				completeAttach(entry);
+			}
+		},
+	};
+
+	return registry;
+}
+
+function createDefaultTerminal(): { term: Terminal; fitAddon: FitAddon } {
+	const term = new Terminal({
+		cursorBlink: true,
+		scrollback: TERMINAL_SCROLLBACK_ROWS,
+		screenReaderMode: true,
+		fontFamily: TERMINAL_FONT_FAMILY,
+	});
+	const fitAddon = new FitAddon();
+	term.loadAddon(fitAddon);
+	return { term, fitAddon };
+}
+
+// Every dep is resolved on use, so importing this module touches no DOM and
+// installs no subscription.
+export const terminalRegistry: TerminalRegistry = createTerminalRegistry({
+	createTerminal: createDefaultTerminal,
+	client: terminals,
+	get document() {
+		return document;
+	},
+	frames: {
+		request: (cb) => requestAnimationFrame(() => cb()),
+		cancel: (id) => cancelAnimationFrame(id),
+	},
+	log: (event, data) => {
+		void logRendererShellEvent({ event, windowId: null, data });
+	},
+	publishE2eSeam: true,
+});

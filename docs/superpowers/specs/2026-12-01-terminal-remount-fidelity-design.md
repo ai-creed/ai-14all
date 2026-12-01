@@ -349,8 +349,10 @@ in practice means after a renderer reload (D4).
   Now every live or exited, not-yet-removed session holds one. xterm 5.3 stores about 12 B per cell, so
   the worst case is 10 024 rows × 200 cols ≈ 24 MB per session. Typical sessions use far less, because
   lines are allocated as rows arrive. The main-process mirror already holds the same order of memory per
-  session. Task 1 measures heap use for 10 entries with full scrollback and records the figure in this
-  spec. Mitigation, if it is ever needed, is a separate decision. This design does not cap scrollback (D3).
+  session. Measured (task 2, jsdom + Node, `--expose-gc`, 10 registry entries at 200×24 with 10 000
+  rows of scrollback, each filled with 10 024 full lines): about **29 MB per entry**, 290 MB for all 10.
+  Of that, 5.6 MB per entry is JS heap (`heapUsed`) and 23.5 MB is the typed-array cell storage
+  (`arrayBuffers`, off-heap), matching the 12 B/cell estimate. Mitigation, if it is ever needed, is a separate decision. This design does not cap scrollback (D3).
 - **Reparenting under the DOM renderer.** In round-2 review, a real Chromium run with xterm 5.3 and
   FitAddon 0.11 kept the same element across reparenting, preserved DECSC state and raised no page
   errors. jsdom cannot verify layout or measurement. All geometry and scroll assertions are therefore
