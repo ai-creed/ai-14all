@@ -3,10 +3,11 @@
 // it is NOT host-Node unit-tested — it is verified via the InsightsHost unit test
 // (fake proc) plus the Task 14 e2e build/run. Keep it a thin shell: all analytics
 // logic lives in the electron-free, unit-tested createInsightsWorkerCore.
-import { existsSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { migrate } from "../../../services/insights/store/schema.js";
+import { openReadOnlyStore } from "../../../services/insights/store/read-only-store.js";
 import { createInsightsWorkerCore } from "../../../services/insights/insights-worker-core.js";
 import { createMemoryMonitor } from "../../../services/insights/memory/memory-monitor.js";
 import { runFootprint } from "../../../services/insights/memory/footprint-probe.js";
@@ -88,16 +89,11 @@ function handleReadOnly(msg: MainToInsightsWorker): void {
 
 function bootReadOnly(config: InsightsWorkerConfig): void {
 	readOnly = true;
-	const path = join(config.userDataDir, "insights", "insights.db");
-	if (!existsSync(path)) {
-		noStore = true;
-		return;
-	}
-	db = new Database(path, { readonly: true, fileMustExist: true });
-	const version = db.pragma("user_version", { simple: true }) as number;
-	if (version < MIN_MEMORY_USER_VERSION) {
-		db.close();
-		db = null;
+	db = openReadOnlyStore(
+		join(config.userDataDir, "insights", "insights.db"),
+		MIN_MEMORY_USER_VERSION,
+	);
+	if (!db) {
 		noStore = true;
 		return;
 	}
