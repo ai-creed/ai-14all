@@ -78,12 +78,21 @@ export function createInsightsWorkerCore(deps: WorkerCoreDeps) {
 	const { memory } = deps;
 	if (memory) runMemory(() => memory.boot());
 
-	/** Monitor failures never fail the caller; they surface as `memory` errors. */
+	/**
+	 * Monitor failures never fail the caller; they surface as `memory` errors
+	 * and as a `worker` monitor line (the monitor throttles repeats).
+	 */
 	function runMemory(fn: () => void): void {
 		try {
 			fn();
 		} catch (e) {
-			deps.post({ kind: "error", scope: "memory", message: errorMessage(e) });
+			const message = errorMessage(e);
+			deps.post({ kind: "error", scope: "memory", message });
+			try {
+				memory?.monitor({ source: "worker", message });
+			} catch {
+				// The log is best-effort; the error above already reached main.
+			}
 		}
 	}
 

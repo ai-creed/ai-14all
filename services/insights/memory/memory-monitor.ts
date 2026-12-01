@@ -128,6 +128,8 @@ export function createMemoryMonitor(deps: {
 	let ended = new Set<string>();
 	let dirty = false;
 	let lastStatus: string | null = null;
+	/** `worker` monitor lines already written, keyed by run and message. */
+	const workerLines = new Set<string>();
 	/** Test-seeded findings: outside the rule engine, open until acked or run end. */
 	let seeded: Finding[] = [];
 
@@ -735,7 +737,14 @@ export function createMemoryMonitor(deps: {
 		},
 		monitor(detail: MemoryMonitorDetail): void {
 			if (deps.readOnly) return;
-			monitorLine(current?.id ?? "", detail);
+			const runId = current?.id ?? "";
+			if (detail.source === "worker") {
+				// A failing apply repeats every sample; one line per run and message.
+				const key = `${runId}\u0000${detail.message}`;
+				if (workerLines.has(key)) return;
+				workerLines.add(key);
+			}
+			monitorLine(runId, detail);
 		},
 		seedFindingForTest(): void {
 			if (deps.readOnly) return;

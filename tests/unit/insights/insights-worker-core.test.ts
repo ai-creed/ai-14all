@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -791,5 +791,58 @@ describe("memory monitor integration", () => {
 		expect(memory.ack).toHaveBeenCalledWith("f1");
 		expect(memory.monitor).toHaveBeenCalledWith(detail);
 		expect(memory.seedFindingForTest).toHaveBeenCalledTimes(1);
+	});
+
+	it("logs one monitor line for a sampler error and one for repeated apply throws", () => {
+		const logs = mkdtempSync(join(tmpdir(), "core-memory-"));
+		try {
+			const db = new Database(":memory:");
+			migrate(db);
+			const real = createMemoryMonitor({
+				db,
+				logsDir: logs,
+				now: () => T0,
+				runFootprint: async () => ({ ok: true, results: [] }),
+				post: () => {},
+			});
+			const memory = {
+				...real,
+				apply: () => {
+					throw new Error("apply boom");
+				},
+			};
+			const core = createInsightsWorkerCore({
+				db,
+				reader: stubReader(),
+				now: () => T0,
+				post: () => {},
+				memory,
+			});
+			core.handleMessage({
+				kind: "memoryMonitor",
+				detail: { source: "sampler", message: "sampler boom" },
+			});
+			for (const id of ["m1", "m2"]) {
+				core.handleMessage({
+					kind: "producerEvent",
+					eventId: id,
+					observation: memoryObs(id, T0),
+				});
+			}
+			const lines = readFileSync(join(logs, "memory-warnings.jsonl"), "utf8")
+				.trim()
+				.split("\n")
+				.map((l) => JSON.parse(l) as { event: string; detail: unknown });
+			expect(lines.filter((l) => l.event === "monitor")).toEqual([
+				expect.objectContaining({
+					detail: { source: "sampler", message: "sampler boom" },
+				}),
+				expect.objectContaining({
+					detail: { source: "worker", message: "apply boom" },
+				}),
+			]);
+		} finally {
+			rmSync(logs, { recursive: true, force: true });
+		}
 	});
 });
