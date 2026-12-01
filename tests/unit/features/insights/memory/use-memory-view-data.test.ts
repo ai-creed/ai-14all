@@ -56,7 +56,7 @@ describe("useMemoryViewData", () => {
 		});
 		memory.series.mockResolvedValue({
 			ok: true,
-			data: { points: [onePoint], terminals: [], baselineBytes: 0 },
+			data: { points: [onePoint], terminals: [], baselineBytes: 83 },
 		});
 		memory.findings.mockResolvedValue({ ok: true, data: [finding] });
 		memory.typical.mockResolvedValue({ ok: true, data: [null] });
@@ -78,6 +78,13 @@ describe("useMemoryViewData", () => {
 		expect(memory.series).toHaveBeenCalledWith("r2", "run");
 		expect(memory.typical).toHaveBeenCalledWith("r2", [0, 1, 2, 3]);
 		expect(result.current.findings).toEqual([finding]);
+	});
+
+	it("exposes the series baseline bytes", async () => {
+		const { result } = renderHook(() => useMemoryViewData());
+		expect(result.current.baselineBytes).toBe(0);
+		await waitFor(() => expect(result.current.status).toBe("live"));
+		expect(result.current.baselineBytes).toBe(83);
 	});
 
 	it("requests only the newest 48 typical hours of a long run", async () => {

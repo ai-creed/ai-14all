@@ -94,6 +94,7 @@ function data(overrides: Partial<MemoryViewData> = {}): MemoryViewData {
 		terminals: [],
 		findings: [finding("mw_1201T1540_heap-trend_9c1e")],
 		typical: [],
+		baselineBytes: 83 * MB,
 		ack: vi.fn(async () => true),
 		captureOn: true,
 		...overrides,

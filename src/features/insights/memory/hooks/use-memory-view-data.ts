@@ -23,6 +23,7 @@ interface Loaded {
 	terminals: InsightsMemoryTerminalRow[];
 	findings: InsightsMemoryFinding[];
 	typical: MemoryTypicalEntry[];
+	baselineBytes: number;
 }
 
 const INITIAL: Loaded = {
@@ -33,6 +34,7 @@ const INITIAL: Loaded = {
 	terminals: [],
 	findings: [],
 	typical: [],
+	baselineBytes: 0,
 };
 
 export interface MemoryViewData {
@@ -46,6 +48,8 @@ export interface MemoryViewData {
 	terminals: InsightsMemoryTerminalRow[];
 	findings: InsightsMemoryFinding[];
 	typical: MemoryTypicalEntry[];
+	/** Reference line for an empty Electron app, from the series read (0 until loaded). */
+	baselineBytes: number;
 	ack: (findingId: string) => Promise<boolean>;
 	captureOn: boolean;
 }
@@ -117,6 +121,7 @@ export function useMemoryViewData(): MemoryViewData {
 					terminals: series.data.terminals,
 					findings: findings.ok ? findings.data : [],
 					typical: typical.ok ? typical.data : [],
+					baselineBytes: series.data.baselineBytes,
 				});
 			} catch {
 				if (!cancelled) setLoaded((prev) => ({ ...prev, status: "error" }));
@@ -163,6 +168,7 @@ export function useMemoryViewData(): MemoryViewData {
 		terminals: loaded.terminals,
 		findings: loaded.findings,
 		typical: loaded.typical,
+		baselineBytes: loaded.baselineBytes,
 		ack,
 		captureOn,
 	};
