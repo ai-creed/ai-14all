@@ -178,6 +178,13 @@ export function TerminalPane({
 		[],
 	);
 
+	// Test seam: mirror the terminal's fitted geometry onto the pane root after
+	// every fit path (measured, ResizeObserver, fitSignal) so e2e reads fresh values.
+	const publishGeometry = useCallback((term: Terminal) => {
+		paneRootRef.current?.setAttribute("data-terminal-cols", String(term.cols));
+		paneRootRef.current?.setAttribute("data-terminal-rows", String(term.rows));
+	}, []);
+
 	// Starts the pane's single measurement poll for `handle`. Once xterm has
 	// valid cell metrics, fit like the ResizeObserver path, size the PTY, and
 	// resync the DOM scroll position from the buffer.
@@ -195,18 +202,11 @@ export function TerminalPane({
 						.catch(() => undefined);
 				}
 				syncViewportFromBuffer(term);
-				paneRootRef.current?.setAttribute(
-					"data-terminal-cols",
-					String(term.cols),
-				);
-				paneRootRef.current?.setAttribute(
-					"data-terminal-rows",
-					String(term.rows),
-				);
+				publishGeometry(term);
 			};
 			cancelMeasureRef.current = handle.whenMeasured(measured);
 		},
-		[fitPreservingScroll],
+		[fitPreservingScroll, publishGeometry],
 	);
 
 	// Log pane mount/unmount.
@@ -393,9 +393,10 @@ export function TerminalPane({
 		if (!handle || !terminalRegistry.isCurrent(handle)) return;
 		const { term, fitAddon } = handle;
 		fitAddon.fit();
+		publishGeometry(term);
 		terminals.resize(session.id, term.cols, term.rows).catch(() => undefined);
 		term.scrollToBottom();
-	}, [fitSignal, visible, isLive, session.id]);
+	}, [fitSignal, visible, isLive, session.id, publishGeometry]);
 
 	// Resize on container dimension changes via ResizeObserver.
 	useEffect(() => {
@@ -409,12 +410,13 @@ export function TerminalPane({
 			if (!handle || !terminalRegistry.isCurrent(handle)) return;
 			const { term, fitAddon } = handle;
 			fitPreservingScroll(term, fitAddon);
+			publishGeometry(term);
 			terminals.resize(session.id, term.cols, term.rows).catch(() => undefined);
 		});
 
 		observer.observe(el);
 		return () => observer.disconnect();
-	}, [isLive, session.id, visible, fitPreservingScroll]);
+	}, [isLive, session.id, visible, fitPreservingScroll, publishGeometry]);
 
 	const runFind = useCallback(
 		(direction: "next" | "prev", queryOverride?: string) => {

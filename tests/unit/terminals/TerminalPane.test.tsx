@@ -239,6 +239,8 @@ describe("TerminalPane", () => {
 		registryState.chip = null;
 		registryState.pleat = null;
 		fakeTerm.options = {};
+		fakeTerm.cols = 80;
+		fakeTerm.rows = 24;
 		xtermBufferMock.active = { viewportY: 100, baseY: 100, cursorY: 23 };
 		fitMock.mockReset();
 		isCurrentMock.mockReturnValue(true);
@@ -388,6 +390,39 @@ describe("TerminalPane", () => {
 
 		expect(root.getAttribute("data-terminal-cols")).toBe("80");
 		expect(root.getAttribute("data-terminal-rows")).toBe("24");
+	});
+
+	it("ResizeObserver fit refreshes data-terminal-cols and data-terminal-rows", () => {
+		const { container } = renderPane();
+		const root = container.querySelector(".shell-terminal-pane")!;
+		runLatestMeasure();
+		fitMock.mockImplementation(() => {
+			fakeTerm.cols = 132;
+			fakeTerm.rows = 41;
+		});
+
+		const observer = resizeObserverRecords[0];
+		act(() => observer.callback([], observer as never));
+
+		expect(root.getAttribute("data-terminal-cols")).toBe("132");
+		expect(root.getAttribute("data-terminal-rows")).toBe("41");
+	});
+
+	it("fitSignal fit refreshes data-terminal-cols and data-terminal-rows", () => {
+		const session = makeSession();
+		const { container, rerender } = render(
+			<TerminalPane session={session} visible={true} fitSignal={0} />,
+		);
+		const root = container.querySelector(".shell-terminal-pane")!;
+		fitMock.mockImplementation(() => {
+			fakeTerm.cols = 97;
+			fakeTerm.rows = 33;
+		});
+
+		rerender(<TerminalPane session={session} visible={true} fitSignal={1} />);
+
+		expect(root.getAttribute("data-terminal-cols")).toBe("97");
+		expect(root.getAttribute("data-terminal-rows")).toBe("33");
 	});
 
 	it("applies fontSize and theme to term.options on attach", () => {
