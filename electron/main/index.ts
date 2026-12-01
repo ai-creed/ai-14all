@@ -3,6 +3,7 @@ import {
 	autoUpdater as nativeAutoUpdater,
 	ipcMain,
 	Menu,
+	powerMonitor,
 	safeStorage,
 } from "electron";
 import { fileURLToPath } from "node:url";
@@ -41,6 +42,10 @@ import {
 } from "./services/app-focus-collector.js";
 import { isInsightsTestSeamEnabled } from "../../shared/models/insights-test-seam.js";
 import { applyInsightsConsent } from "./insights-ipc.js";
+import {
+	MemorySampler,
+	compositeCollector,
+} from "./services/memory-sampler.js";
 import type { KnownWorktree } from "../../shared/models/usage.js";
 import { ReviewCommentStore } from "../../services/review/review-comment-store.js";
 import { ReviewCommentService } from "../../services/review/review-comment-service.js";
@@ -361,11 +366,7 @@ app.whenReady().then(async () => {
 			: undefined,
 	});
 	insightsHost.setAppRunId(appFocusCollector.appRunId);
-	insightsHost.setCollector(appFocusCollector);
 	app.on("before-quit", () => appFocusCollector.flush());
-	// Gate the worker from persisted settings at startup (master kill): starts only
-	// when global telemetry AND the insights sub-toggle are enabled.
-	applyInsightsConsent(insightsHost, settingsService.readStateSync().settings);
 
 	// Spec §3.4: the single probe owner — agent CLIs + cached plugin probes.
 	const capabilityProbes = createCapabilityProbeService();
@@ -938,6 +939,9 @@ app.whenReady().then(async () => {
 	mainWindow.on("closed", () => insightsWindows.close(false));
 	app.on("before-quit", () => insightsWindows.close(false));
 
+	// Assigned after registerIpcHandlers returns terminalService; the IPC memory
+	// options read it lazily and treat null as "not capturing".
+	let memorySampler: MemorySampler | null = null;
 	const { dispose, terminalService } = registerIpcHandlers(mainWindow, {
 		workspacePersistence,
 		settingsService,
@@ -956,6 +960,7 @@ app.whenReady().then(async () => {
 		insightsHost,
 		openInsightsWindow: () => insightsWindows.open(),
 		closeInsightsWindow: (reattach: boolean) => insightsWindows.close(reattach),
+		insightsMemory: { getSampler: () => memorySampler, insightsWindows },
 		// Redundant with the gate inside registerInsightsIpc, and deliberately so:
 		// it closes the wiring hop between here and there, so the seam cannot be
 		// made live by a mistake at either end.
@@ -972,6 +977,61 @@ app.whenReady().then(async () => {
 		resolveCortexBinary: getCortexBinary,
 		ptyInspect: ptyInspectService,
 	});
+	// Memory sampler: needs terminalService (mirror sources), so it is built after
+	// registerIpcHandlers. The composite collector and the startup consent gate
+	// live here so the composite exists before the first enable.
+	// process.getProcessMemoryInfo() is async but the sampler's getMainMemory() is
+	// sync: each call kicks off a refresh and returns the last resolved value.
+	let mainPrivateBytes = 0;
+	const refreshMainPrivateBytes = () => {
+		void process
+			.getProcessMemoryInfo()
+			.then((info) => {
+				mainPrivateBytes = Math.round(info.private * 1024);
+			})
+			.catch(() => {});
+	};
+	refreshMainPrivateBytes();
+	memorySampler = new MemorySampler({
+		appRunId: appFocusCollector.appRunId,
+		produce: (event) => insightsHost.produce(event),
+		getAppMetrics: () =>
+			app.getAppMetrics().map((m) => ({
+				pid: m.pid,
+				type: m.type,
+				serviceName: m.serviceName ?? null,
+				creationTime: Math.round(m.creationTime),
+				workingSetBytes: m.memory.workingSetSize * 1024,
+			})),
+		getMainMemory: () => {
+			refreshMainPrivateBytes();
+			const mem = process.memoryUsage();
+			return {
+				privateBytes: mainPrivateBytes,
+				heapUsed: mem.heapUsed,
+				heapTotal: mem.heapTotal,
+				external: mem.external,
+				arrayBuffers: mem.arrayBuffers,
+			};
+		},
+		mirrorSources: () => ({
+			service: terminalService.memoryMirrors(),
+			catalog: ptyInspectService.catalog.heldMirrors(),
+			liveSessionIds: terminalService.liveSessionIds(),
+		}),
+		insightsWindowOpen: () => insightsWindows.isOpen(),
+		powerMonitor,
+		// Becomes insightsHost.reportMemoryMonitor in Task 32.
+		onMonitor: () => {},
+	});
+	const memorySamplerRef = memorySampler;
+	insightsHost.setCollector(
+		compositeCollector(appFocusCollector, memorySamplerRef),
+	);
+	app.on("before-quit", () => memorySamplerRef.runEnd());
+	// Gate the worker from persisted settings at startup (master kill): starts only
+	// when global telemetry AND the insights sub-toggle are enabled.
+	applyInsightsConsent(insightsHost, settingsService.readStateSync().settings);
 	actingSendInput = (sessionId, data) =>
 		terminalService.sendInput(sessionId, data);
 	ptyInputWriteIfLive = (terminalSessionId, data) =>

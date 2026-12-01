@@ -16,6 +16,8 @@ import { openExternalUrl } from "./services/open-external.js";
 import type { UsageHost } from "./services/usage-host.js";
 import type { UsageSettingsBridge } from "./services/usage-settings-bridge.js";
 import type { InsightsHost } from "./services/insights-host.js";
+import type { createInsightsWindowService } from "./services/insights-window.js";
+import type { MemorySampler } from "./services/memory-sampler.js";
 import {
 	applyInsightsConsent,
 	makeSetInsightsEnabled,
@@ -163,6 +165,7 @@ export function registerIpcHandlers(
 		insightsTestSeam,
 		openInsightsWindow,
 		closeInsightsWindow,
+		insightsMemory,
 		installUpdate,
 		closeGate,
 		getCortexEnabled,
@@ -198,6 +201,15 @@ export function registerIpcHandlers(
 		// registerInsightsIpc — see createInsightsWindowService.
 		openInsightsWindow?: () => void;
 		closeInsightsWindow?: (reattach: boolean) => void;
+		// Memory-report plumbing for registerInsightsIpc. The sampler is built
+		// after this function returns, hence the lazy getter.
+		insightsMemory?: {
+			getSampler: () => MemorySampler | null;
+			insightsWindows: Pick<
+				ReturnType<typeof createInsightsWindowService>,
+				"open" | "isOpen" | "webContentsId"
+			>;
+		};
 		installUpdate?: () => void;
 		closeGate?: import("./close-gate.js").CloseGate;
 		getCortexEnabled: () => boolean;
@@ -762,6 +774,28 @@ export function registerIpcHandlers(
 				: undefined,
 			openInsightsWindow,
 			closeInsightsWindow,
+			insightsMemory
+				? {
+						classifySender: (id) =>
+							id === mainWindow.webContents.id
+								? "main-window"
+								: id === insightsMemory.insightsWindows.webContentsId()
+									? "insights-window"
+									: null,
+						isCapturing: () =>
+							insightsMemory.getSampler()?.isCapturing() ?? false,
+						accept: (kind, part) =>
+							insightsMemory.getSampler()?.acceptRendererPart(kind, part),
+						openMemory: () => {
+							const windows = insightsMemory.insightsWindows;
+							if (windows.isOpen()) {
+								windows.open("memory");
+								return { target: "window" };
+							}
+							return { target: "overlay" };
+						},
+					}
+				: undefined,
 		);
 	}
 
