@@ -73,6 +73,45 @@ describe("TerminalService", () => {
 		expect(session.worktreeId).toBe("worktree-a");
 	});
 
+	describe("memory accessors", () => {
+		function makeService() {
+			spawnMock.mockReturnValue(createPtyDouble());
+			return new TerminalService({
+				onOutput: vi.fn(),
+				onExit: vi.fn(),
+				onState: vi.fn(),
+				onError: vi.fn(),
+			});
+		}
+
+		it("lists a spawned session in both accessors", () => {
+			const service = makeService();
+			const session = service.create("ws-1", "wt1", "/repo");
+			expect(service.liveSessionIds()).toEqual(new Set([session.id]));
+			expect(service.memoryMirrors()).toEqual([
+				{ sessionId: session.id, mirror: service.getMirror(session.id) },
+			]);
+		});
+
+		it("empties both accessors for a session after it exits", () => {
+			const service = makeService();
+			const session = service.create("ws-1", "wt1", "/repo");
+			service.stop(session.id);
+			expect(service.liveSessionIds().size).toBe(0);
+			expect(service.memoryMirrors()).toEqual([]);
+		});
+
+		it("does not change memoryMirrors when a mirror is taken", () => {
+			const service = makeService();
+			const session = service.create("ws-1", "wt1", "/repo");
+			const before = service.memoryMirrors();
+			const taken = service.takeMirror(session.id);
+			const after = service.memoryMirrors();
+			expect(after).toEqual(before);
+			expect(after[0].mirror).toBe(taken);
+		});
+	});
+
 	it("ignores stale stop and resize commands after a terminal has exited", () => {
 		const pty = createPtyDouble();
 		spawnMock.mockReturnValue(pty);
