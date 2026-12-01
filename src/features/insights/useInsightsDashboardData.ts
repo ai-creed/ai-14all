@@ -119,8 +119,8 @@ export interface DashboardData {
 	errorSource: "insights" | "usage" | null;
 	range: RangeKey;
 	setRange(r: RangeKey): void;
-	view: "overview" | "workspaces";
-	setView(v: "overview" | "workspaces"): void;
+	view: DashboardView;
+	setView(v: DashboardView): void;
 	retry(): void;
 	updatedAt: number | null;
 	domain: Domain | null;
@@ -230,11 +230,14 @@ function toUsageRangeData(r: { ok: true } & UsageRangeData): UsageRangeData {
 	};
 }
 
+export type DashboardView = "overview" | "workspaces" | "memory";
+
 export function useInsightsDashboardData(
 	workspaces: WorkspaceIndex,
+	initialView: DashboardView = "overview",
 ): DashboardData {
 	const [range, setRange] = useState<RangeKey>("7d");
-	const [view, setView] = useState<"overview" | "workspaces">("overview");
+	const [view, setView] = useState<DashboardView>(initialView);
 	const [status, setStatus] = useState<DashboardData["status"]>("loading");
 	const [errorSource, setErrorSource] =
 		useState<DashboardData["errorSource"]>(null);

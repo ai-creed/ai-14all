@@ -599,4 +599,25 @@ describe("InsightsDashboard", () => {
 		}
 		expect(seriesCalls.some((edges) => edges.length <= 60)).toBe(true);
 	}, 60_000);
+
+	it("memory segment selects the memory view", async () => {
+		stubApi();
+		render(<InsightsDashboard host="overlay" workspaces={[]} {...handlers} />);
+		fireEvent.click(await screen.findByRole("button", { name: "memory" }));
+		expect(screen.getByTestId("memory-view")).toBeInTheDocument();
+	});
+
+	it("initialView=memory mounts on the memory view", async () => {
+		stubApi();
+		render(
+			<InsightsDashboard
+				host="overlay"
+				workspaces={[]}
+				initialView="memory"
+				processLabels={{}}
+				{...handlers}
+			/>,
+		);
+		expect(await screen.findByTestId("memory-view")).toBeInTheDocument();
+	});
 });
