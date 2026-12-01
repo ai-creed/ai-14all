@@ -10,7 +10,7 @@
  * telemetry + insights ON at launch. Samples and the finding come from the
  * AI14ALL_E2E seams `__insightsTest.memorySample()` / `.seedMemoryFinding()`.
  *
- * Store reads use the `sqlite3` CLI (`-readonly`), not better-sqlite3: the
+ * Store reads use the `sqlite3` CLI (read-only), not better-sqlite3: the
  * e2e global setup rebuilds better-sqlite3 for Electron's ABI, so the Node
  * Playwright process cannot load it. The app is always quit first, so the
  * CLI never races a live connection.
@@ -30,6 +30,7 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -47,6 +48,18 @@ const enabledSettings = JSON.stringify({
 		includeUntracked: false,
 		chipRange: "week",
 		insights: { enabled: true, noticeShown: true },
+	},
+});
+
+// Telemetry stays on; only the insights sub-toggle is off, so effective
+// capture consent is off and the host never forks a capture worker.
+const captureOffSettings = JSON.stringify({
+	version: 1,
+	usageTelemetry: {
+		enabled: true,
+		includeUntracked: false,
+		chipRange: "week",
+		insights: { enabled: false, noticeShown: true },
 	},
 });
 
@@ -72,13 +85,21 @@ const launch = (): Promise<ElectronApplication> =>
 		},
 	});
 
+// Fresh launch: setup screen (Browse resolves to AI14ALL_E2E_PICK_PATH, then
+// Load). Relaunch: the persisted workspace shows the RestorePrompt instead.
 async function bootToMainShell(page: Page): Promise<void> {
-	await expect(page.getByRole("button", { name: "Browse" })).toBeVisible({
-		timeout: 30_000,
+	const browse = page.getByRole("button", { name: "Browse" });
+	const restore = page.getByRole("button", {
+		name: /restore previous workspace/i,
 	});
-	await page.getByRole("button", { name: "Browse" }).click();
-	await expect(page.locator("#repo-path")).toHaveValue(repo.repoPath);
-	await page.getByRole("button", { name: "Load" }).click();
+	await expect(browse.or(restore).first()).toBeVisible({ timeout: 30_000 });
+	if ((await restore.count()) > 0) {
+		await restore.click();
+	} else {
+		await browse.click();
+		await expect(page.locator("#repo-path")).toHaveValue(repo.repoPath);
+		await page.getByRole("button", { name: "Load" }).click();
+	}
 	await expect(
 		page.locator("main.shell-app:not(.shell-app--setup)"),
 	).toBeVisible({ timeout: 30_000 });
@@ -164,11 +185,56 @@ async function seedFindingAndWaitForOpen(page: Page): Promise<string> {
 	)!.findingId;
 }
 
-/** Query the quit app's store read-only; one row per line, `|`-separated. */
+/**
+ * Query the quit app's store read-only; one row per line, `|`-separated.
+ * The macOS sqlite3 CLI's `-readonly` open fails ("unable to open database
+ * file") on a WAL database whose -wal/-shm a clean close removed, so with no
+ * -wal the store is opened `immutable=1`, which reads the main file and
+ * touches nothing. A leftover -wal (hard-killed writer) holds frames immutable would
+ * skip, so then a plain `-readonly` open reads them.
+ */
 function sqlite(sql: string): string {
-	return execFileSync("/usr/bin/sqlite3", ["-readonly", storePath(), sql], {
+	const target = existsSync(`${storePath()}-wal`)
+		? storePath()
+		: `file:${storePath()}?immutable=1`;
+	return execFileSync("/usr/bin/sqlite3", ["-readonly", target, sql], {
 		encoding: "utf8",
 	}).trim();
+}
+
+/** Size in bytes, or -1 when the file does not exist. */
+function fileSize(path: string): number {
+	return existsSync(path) ? statSync(path).size : -1;
+}
+
+type StoreSnapshot = {
+	dbSize: number;
+	dbMtimeMs: number;
+	walSize: number;
+	userVersion: string;
+	countsByKind: string;
+	findings: string;
+};
+
+/**
+ * Snapshot the quit app's store. File stats are taken BEFORE the sqlite3 CLI
+ * opens it, so the probe itself can never be what changed them.
+ */
+function storeSnapshot(): StoreSnapshot {
+	const db = statSync(storePath());
+	const walSize = fileSize(`${storePath()}-wal`);
+	return {
+		dbSize: db.size,
+		dbMtimeMs: db.mtimeMs,
+		walSize,
+		userVersion: sqlite("PRAGMA user_version;"),
+		countsByKind: sqlite(
+			"SELECT kind, COUNT(*) FROM observations GROUP BY kind ORDER BY kind;",
+		),
+		findings: sqlite(
+			"SELECT finding_id, state, last_seen, acknowledged_at FROM memory_findings ORDER BY finding_id;",
+		),
+	};
 }
 
 async function quitApp(): Promise<void> {
@@ -294,4 +360,56 @@ test("findings stay readable with capture off", async () => {
 			sqlite("SELECT COUNT(*) FROM observations WHERE kind = 'app.memory';"),
 		),
 	).toBeGreaterThan(0);
+});
+
+test("read-only worker never migrates or writes", async () => {
+	test.setTimeout(150_000);
+	const findingId = await seedFindingAndWaitForOpen(page);
+
+	// Quit with capture on (the capture worker closes the store), then
+	// baseline the store from the test process.
+	await quitApp();
+	const before = storeSnapshot();
+	expect(before.userVersion).toBe("4");
+	expect(before.findings).toContain(findingId);
+
+	// Relaunch with capture off: no capture worker, so every memory read goes
+	// through the read-only worker.
+	writeFileSync(join(userDataDir, "settings.json"), captureOffSettings);
+	app = await launch();
+	page = await app.firstWindow({ timeout: 60_000 });
+	await bootToMainShell(page);
+	await expect
+		.poll(() =>
+			page.evaluate(async () => {
+				const s = await window.ai14all.insights.memory.getStatus();
+				return s.captureOn;
+			}),
+		)
+		.toBe(false);
+
+	// Open the memory view twice; each load is served by the read-only worker.
+	for (let i = 0; i < 2; i++) {
+		await page.click(".insights-entry-button");
+		await expect(dashboard()).toBeVisible();
+		await memoryTab().click();
+		await expectFindingReadOnly(findingId);
+		await page.keyboard.press("Escape");
+		await expect(dashboard()).toHaveCount(0);
+	}
+
+	await quitApp();
+	const after = storeSnapshot();
+	// The store is byte-for-byte the same size, never rewritten, at the same
+	// schema version, with the same rows.
+	expect(after.userVersion).toBe(before.userVersion);
+	expect(after.countsByKind).toBe(before.countsByKind);
+	expect(after.findings).toBe(before.findings);
+	expect(after.dbSize).toBe(before.dbSize);
+	expect(after.dbMtimeMs).toBe(before.dbMtimeMs);
+	// A read-only connection to a WAL database may create an empty -wal (and a
+	// -shm index, which holds no data) when they are missing; it can never
+	// append frames. So -wal is unchanged, absent, or empty.
+	if (after.walSize !== before.walSize)
+		expect(after.walSize).toBeLessThanOrEqual(0);
 });
