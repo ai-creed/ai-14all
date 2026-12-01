@@ -8,9 +8,9 @@ export interface InsightsWorkerConfig {
 	pollIntervalMs: number;
 	/**
 	 * `read-only` serves memory reads while capture is off: no tick, no
-	 * migrate, DB opened readonly. Absent means `capture`.
+	 * migrate, DB opened readonly.
 	 */
-	mode?: "capture" | "read-only";
+	mode: "capture" | "read-only";
 }
 
 /** A `monitor` line for the memory warning log, raised outside the worker. */

@@ -3,9 +3,11 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { utilityProcess, type UtilityProcess } from "electron";
 import type {
+	InsightsQuery,
 	InsightsWorkerConfig,
 	MainToInsightsWorker,
 	InsightsWorkerToMain,
+	MemoryMonitorDetail,
 } from "../../../services/insights/worker-protocol.js";
 import type {
 	Completeness,
@@ -20,6 +22,40 @@ import type {
 	CoverageAnchorsResult,
 } from "../../../services/insights/worker-protocol.js";
 import type { InsightsReadResult } from "../../../shared/contracts/commands.js";
+import type { MemoryStatus } from "../../../services/insights/memory/rule-engine.js";
+
+export type MemoryQuery = Extract<
+	InsightsQuery,
+	{ name: "memoryRuns" | "memorySeries" | "memoryFindings" | "memoryTypical" }
+>;
+
+/** What the renderer needs to know about memory capture: consent plus the
+ *  worker's latest status (null until the first report, and while capture is off). */
+export type MemoryStatusSnapshot = {
+	captureOn: boolean;
+	status: MemoryStatus | null;
+};
+
+export const INSIGHTS_MEMORY_STATUS_CHANNEL = "insights:memoryStatus";
+
+// Empty shapes for a memory read with no worker (Task 33 replaces this with
+// the read-only worker).
+const MEMORY_BASELINE_BYTES = 87_031_808;
+function emptyMemory(q: MemoryQuery): unknown {
+	switch (q.name) {
+		case "memoryRuns":
+		case "memoryFindings":
+			return [];
+		case "memorySeries":
+			return {
+				points: [],
+				terminals: [],
+				baselineBytes: MEMORY_BASELINE_BYTES,
+			};
+		case "memoryTypical":
+			return q.hours.map(() => null);
+	}
+}
 
 /** The typed read-contract result (spec §10.4): the runs in a range plus a
  *  coverage completeness flag. Mirrors the worker's `queryResult` payload. */
@@ -174,6 +210,12 @@ export class InsightsHost {
 	private idleWaiters: Array<() => void> = [];
 	private generation = 0;
 	private appTimeSeq = 0;
+	private memorySeq = 0;
+	private memoryStatus: MemoryStatus | null = null;
+	private pendingMemory = new Map<
+		string,
+		(r: InsightsReadResult<unknown>) => void
+	>();
 	private pendingAppTime = new Map<
 		string,
 		(r: InsightsReadResult<AppTimeResult>) => void
@@ -216,6 +258,7 @@ export class InsightsHost {
 			userDataDir: this.opts.userDataDir,
 			whisperDbPath: this.opts.whisperDbPath,
 			pollIntervalMs: this.opts.pollIntervalMs,
+			mode: "capture",
 		};
 	}
 
@@ -321,6 +364,8 @@ export class InsightsHost {
 			// Capture-time consent: the flag flips FIRST, synchronously, so no
 			// engagement can be produced at or after this instant (spec §6/AC5).
 			this.enabled = enabled;
+			if (!enabled) this.memoryStatus = null;
+			this.pushMemoryStatus();
 			if (enabled) {
 				// A prior drain closed that worker's store, so it can never write
 				// again: replace it. This teardown belongs to the ENABLE — the
@@ -516,6 +561,17 @@ export class InsightsHost {
 			}
 			return;
 		}
+		if (msg.kind === "memoryStatus") {
+			// A report that lands after consent was withdrawn is stale: drop it.
+			if (!this.enabled) return;
+			this.memoryStatus = msg.status;
+			this.pushMemoryStatus();
+			return;
+		}
+		if (msg.kind === "memoryResult") {
+			this.pendingMemory.get(msg.requestId)?.({ ok: true, data: msg.result });
+			return;
+		}
 		if (msg.kind === "firstCapture") {
 			this.maybeDeliverNotice();
 			return;
@@ -561,8 +617,56 @@ export class InsightsHost {
 			this.pendingAppTime.get(msg.requestId)?.(failure);
 			this.pendingSeries.get(msg.requestId)?.(failure);
 			this.pendingAnchors.get(msg.requestId)?.(failure);
+			this.pendingMemory.get(msg.requestId)?.(failure);
 			return;
 		}
+	}
+
+	getMemoryStatus(): MemoryStatusSnapshot {
+		return { captureOn: this.enabled, status: this.memoryStatus };
+	}
+
+	private pushMemoryStatus(): void {
+		this.opts.send(INSIGHTS_MEMORY_STATUS_CHANNEL, this.getMemoryStatus());
+	}
+
+	// Correlated memory read. Same envelope, timeout and busy semantics as
+	// `query`; with no worker it resolves the empty shape for the query.
+	memoryQuery<T>(q: MemoryQuery): Promise<InsightsReadResult<T>> {
+		if (this.wiping) return Promise.resolve({ ok: false, reason: "busy" });
+		if (!this.proc)
+			return Promise.resolve({ ok: true, data: emptyMemory(q) as T });
+		const requestId = `m-${++this.memorySeq}`;
+		return new Promise<InsightsReadResult<T>>((resolve) => {
+			const settle = (result: InsightsReadResult<unknown>): void => {
+				if (!this.pendingMemory.delete(requestId)) return;
+				clearTimeout(timer);
+				resolve(result as InsightsReadResult<T>);
+			};
+			this.pendingMemory.set(requestId, settle);
+			const timer = setTimeout(
+				() => settle({ ok: false, reason: "timeout" }),
+				QUERY_TIMEOUT_MS,
+			);
+			this.post({ kind: "query", requestId, query: q });
+		});
+	}
+
+	// Fire-and-forget: the worker posts the resulting status itself.
+	memoryAck(findingId: string): Promise<{ ok: boolean }> {
+		if (this.wiping || !this.proc) return Promise.resolve({ ok: false });
+		this.post({ kind: "memoryAck", findingId });
+		return Promise.resolve({ ok: true });
+	}
+
+	reportMemoryMonitor(detail: MemoryMonitorDetail): void {
+		if (!this.proc) return;
+		this.post({ kind: "memoryMonitor", detail });
+	}
+
+	seedMemoryFindingForTest(): void {
+		if (!this.proc) return;
+		this.post({ kind: "memorySeedFindingForTest" });
 	}
 
 	/** Renderer ack (insights:noticeAck). Sets the in-process `acknowledged` guard synchronously — so
