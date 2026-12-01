@@ -449,6 +449,27 @@ describe("TerminalPane", () => {
 		expect(root.getAttribute("data-terminal-rows")).toBe("33");
 	});
 
+	it("font-size refit resizes the PTY and refreshes data-terminal-cols and data-terminal-rows", () => {
+		const session = makeSession();
+		const { container, rerender } = render(
+			<TerminalPane session={session} visible={true} fontSize={12} />,
+		);
+		const root = container.querySelector(".shell-terminal-pane")!;
+		runLatestMeasure();
+		resizeMock.mockClear();
+		fitMock.mockImplementation(() => {
+			fakeTerm.cols = 101;
+			fakeTerm.rows = 37;
+		});
+
+		rerender(<TerminalPane session={session} visible={true} fontSize={10} />);
+
+		expect(fitMock).toHaveBeenCalled();
+		expect(resizeMock).toHaveBeenCalledWith("term-1", 101, 37);
+		expect(root.getAttribute("data-terminal-cols")).toBe("101");
+		expect(root.getAttribute("data-terminal-rows")).toBe("37");
+	});
+
 	it("applies fontSize and theme to term.options on attach", () => {
 		const theme = { background: "#000000" };
 		const { container } = renderPane({ fontSize: 10, theme });

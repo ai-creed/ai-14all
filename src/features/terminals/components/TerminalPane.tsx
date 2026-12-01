@@ -182,7 +182,7 @@ export function TerminalPane({
 	);
 
 	// Test seam: mirror the terminal's fitted geometry onto the pane root after
-	// every fit path (measured, ResizeObserver, fitSignal) so e2e reads fresh values.
+	// every fit path (measured, ResizeObserver, fitSignal, font size) so e2e reads fresh values.
 	const publishGeometry = useCallback((term: Terminal) => {
 		paneRootRef.current?.setAttribute("data-terminal-cols", String(term.cols));
 		paneRootRef.current?.setAttribute("data-terminal-rows", String(term.rows));
@@ -339,8 +339,11 @@ export function TerminalPane({
 			"data-terminal-font-size",
 			String(term.options.fontSize),
 		);
-		if (changed && visible && isLive) fitAddon.fit();
-	}, [fontSize, visible, isLive]);
+		if (!changed || !visible || !isLive) return;
+		fitAddon.fit();
+		publishGeometry(term);
+		terminals.resize(session.id, term.cols, term.rows).catch(() => undefined);
+	}, [fontSize, visible, isLive, session.id, publishGeometry]);
 
 	// Apply color-theme changes (app palette) without recreating the terminal.
 	useEffect(() => {
