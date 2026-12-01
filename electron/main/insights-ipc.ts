@@ -8,6 +8,12 @@ import {
 	isInsightsTestSeamEnabled,
 	type InsightsTestSignal,
 } from "../../shared/models/insights-test-seam.js";
+import {
+	RendererMemoryReportSchema,
+	RendererProcessMetricsSchema,
+	type RendererMemoryReport,
+	type RendererProcessMetrics,
+} from "../../shared/models/memory-report.js";
 import type { InsightsHost } from "./services/insights-host.js";
 
 export interface InsightsTestSeam {
@@ -48,6 +54,20 @@ function normalizeRange(range: unknown): { fromMs: number; toMs: number } {
 	return { fromMs: num(r.fromMs), toMs: num(r.toMs) };
 }
 
+export type MemoryReportSenderKind = "main-window" | "insights-window";
+
+// Memory report wiring. `classifySender` maps an IPC sender's webContents id to
+// a known app window; anything else (devtools, destroyed windows) is dropped.
+export interface InsightsMemoryIpcOptions {
+	classifySender(id: number): MemoryReportSenderKind | null;
+	isCapturing(): boolean;
+	accept(
+		kind: MemoryReportSenderKind,
+		part: { metrics: RendererProcessMetrics; report: RendererMemoryReport },
+	): void;
+	openMemory(): { target: "overlay" | "window" };
+}
+
 export function registerInsightsIpc(
 	ipcMain: Pick<IpcMain, "handle">,
 	host: Pick<
@@ -69,6 +89,7 @@ export function registerInsightsIpc(
 	// window support keeps compiling unchanged.
 	openInsightsWindow?: () => void,
 	closeInsightsWindow?: (reattach: boolean) => void,
+	memory?: InsightsMemoryIpcOptions,
 ): void {
 	ipcMain.handle("insights:setEnabled", async (_event, enabled: unknown) => {
 		await setInsightsEnabled(Boolean(enabled));
@@ -110,6 +131,32 @@ export function registerInsightsIpc(
 	ipcMain.handle("insights:reattach", () => {
 		closeInsightsWindow?.(true);
 	});
+
+	if (memory) {
+		// Fire-and-forget report: every rejection path is a silent drop. Order
+		// matters: consent first (capture off => nothing is read), then sender
+		// identity, then strict schema validation of both halves.
+		ipcMain.handle(
+			"insights:reportRendererMemory",
+			(event, payload: unknown) => {
+				if (!memory.isCapturing()) return;
+				const kind = memory.classifySender(event.sender.id);
+				if (!kind) return;
+				const p = (payload ?? {}) as { metrics?: unknown; report?: unknown };
+				const metrics = RendererProcessMetricsSchema.safeParse(p.metrics);
+				const report = RendererMemoryReportSchema.safeParse(p.report);
+				if (!metrics.success || !report.success) return;
+				memory.accept(kind, {
+					metrics: metrics.data,
+					report:
+						kind === "insights-window"
+							? { entries: null, expected: null }
+							: report.data,
+				});
+			},
+		);
+		ipcMain.handle("insights:openMemory", () => memory.openMemory());
+	}
 
 	// Test seam: registered ONLY under the E2E flag, and then it accepts only the
 	// enumerated signals — anything else is rejected without touching the

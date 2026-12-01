@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { RendererMemoryReport } from "../models/memory-report.js";
 import type { ProviderId } from "./agent-install.js";
 import type { AgentProviderId } from "../models/agent-provider.js";
 import type { Repository } from "../models/repository.js";
@@ -711,6 +712,12 @@ export type Ai14AllDesktopApi = {
 		detach(): Promise<void>;
 		reattach(): Promise<void>;
 		onWindowClosed(listener: (e: { reattach: boolean }) => void): () => void;
+		// Memory insights: the renderer pushes its terminal-registry report; the
+		// preload attaches process metrics. Main drops it unless capture is on
+		// and the sender is a known app window.
+		reportRendererMemory(report: RendererMemoryReport): Promise<void>;
+		openMemory(): Promise<{ target: "overlay" | "window" }>;
+		onShowView(listener: (view: "memory") => void): () => void;
 	};
 	reviewComments: {
 		list(worktreeId: string): Promise<{ comments: ReviewComment[] }>;

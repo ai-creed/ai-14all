@@ -337,4 +337,121 @@ describe("insights seam guard + appTime query", () => {
 		});
 		expect(seam.signal).not.toHaveBeenCalled(); // no collector input from a rejected signal
 	});
+
+	describe("memory report channel", () => {
+		const metrics = {
+			pid: 1,
+			privateBytes: 2,
+			heapUsedBytes: 3,
+			heapTotalBytes: 4,
+			blinkAllocatedBytes: 5,
+			blinkTotalBytes: 6,
+		};
+		const entry = {
+			sessionId: "s1",
+			rowsHeld: 1,
+			cols: 80,
+			altScreen: false,
+			attached: true,
+			released: false,
+			processSessionId: null,
+			workspaceId: null,
+			worktreeId: null,
+			provider: null,
+			removed: false,
+		};
+		const report = {
+			entries: [entry],
+			expected: [{ terminalSessionId: "t", processSessionId: "p" }],
+		};
+
+		function setup(
+			over: {
+				kind?: "main-window" | "insights-window" | null;
+				capturing?: boolean;
+			} = {},
+		) {
+			const ipc = stubIpcMain();
+			const handlers = new Map<string, IpcHandler>();
+			const rawIpc = {
+				handle: (c: string, fn: IpcHandler) => {
+					handlers.set(c, fn);
+					ipc.handle(c, fn);
+				},
+			} as unknown as Pick<IpcMain, "handle">;
+			const memory = {
+				classifySender: vi.fn(() =>
+					"kind" in over ? (over.kind ?? null) : ("main-window" as const),
+				),
+				isCapturing: vi.fn(() => over.capturing ?? true),
+				accept: vi.fn(),
+				openMemory: vi.fn(() => ({ target: "window" as const })),
+			};
+			registerInsightsIpc(
+				rawIpc,
+				{} as InsightsIpcHost,
+				vi.fn(),
+				undefined,
+				undefined,
+				undefined,
+				memory,
+			);
+			const send = (payload: unknown) =>
+				handlers.get("insights:reportRendererMemory")!(
+					{ sender: { id: 7 } },
+					payload,
+				);
+			return { memory, send, handlers };
+		}
+
+		it("drops reports from an unknown sender", () => {
+			const { memory, send } = setup({ kind: null });
+			send({ metrics, report });
+			expect(memory.classifySender).toHaveBeenCalledWith(7);
+			expect(memory.accept).not.toHaveBeenCalled();
+		});
+
+		it("drops reports while capture is off", () => {
+			const { memory, send } = setup({ capturing: false });
+			send({ metrics, report });
+			expect(memory.accept).not.toHaveBeenCalled();
+		});
+
+		it("drops reports with an extra label field", () => {
+			const { memory, send } = setup();
+			send({
+				metrics,
+				report: { ...report, entries: [{ ...entry, label: "x" }] },
+			});
+			send({ metrics: { ...metrics, extra: 1 }, report });
+			send(null);
+			expect(memory.accept).not.toHaveBeenCalled();
+		});
+
+		it("accepts a main-window report as-is", () => {
+			const { memory, send } = setup();
+			send({ metrics, report });
+			expect(memory.accept).toHaveBeenCalledWith("main-window", {
+				metrics,
+				report,
+			});
+		});
+
+		it("forces entries/expected null for the insights window", () => {
+			const { memory, send } = setup({ kind: "insights-window" });
+			send({ metrics, report });
+			expect(memory.accept).toHaveBeenCalledWith("insights-window", {
+				metrics,
+				report: { entries: null, expected: null },
+			});
+		});
+
+		it("insights:openMemory returns the callback value", () => {
+			const { memory, handlers } = setup();
+			expect(handlers.get("insights:openMemory")!({})).toEqual({
+				target: "window",
+			});
+			expect(memory.openMemory).toHaveBeenCalled();
+		});
+	});
 });
