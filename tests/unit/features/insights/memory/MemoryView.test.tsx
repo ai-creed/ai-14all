@@ -5,6 +5,7 @@ import type {
 	InsightsMemoryFinding,
 	InsightsMemoryPoint,
 	InsightsMemoryRun,
+	InsightsMemoryTerminalRow,
 } from "../../../../../shared/contracts/commands.js";
 import type { MemoryViewData } from "../../../../../src/features/insights/memory/hooks/use-memory-view-data.js";
 
@@ -40,8 +41,8 @@ function point(
 			main: { bytes: 300 * MB, label: "measured" },
 			renderer: { bytes: 250 * MB, label: "measured" },
 			insightsWindow: null,
-			gpu: { bytes: 200 * MB, label: "approximate" },
-			helpers: { bytes: 100 * MB, label: "approximate" },
+			gpu: { bytes: 200 * MB, label: "measured" },
+			helpers: { bytes: 100 * MB, label: "measured" },
 			mainHeap: { bytes: 120 * MB, label: "measured" },
 			rendererHeap: { bytes: 140 * MB, label: "measured" },
 		},
@@ -230,5 +231,86 @@ describe("MemoryView", () => {
 		});
 		const tile = container.querySelector(".idb-stat.is-stale");
 		expect(tile?.querySelector(".mem-tag")?.textContent).toBe("stale");
+	});
+	it("labels the headline approximate when the latest point has an approximate series", () => {
+		const approx = point(3);
+		approx.series = {
+			...approx.series,
+			gpu: { bytes: 200 * MB, label: "approximate" },
+		};
+		renderView({ points: [point(0), approx] });
+		expect(
+			screen.getByText("app memory now · approximate"),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByText("app memory now · measured"),
+		).not.toBeInTheDocument();
+	});
+
+	it("error copy makes no recovery claims", () => {
+		renderView({ status: "error", points: [], findings: [] });
+		expect(
+			screen.getByText("memory data can't be read right now"),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/still being recorded/)).not.toBeInTheDocument();
+		expect(screen.queryByText(/recover on retry/)).not.toBeInTheDocument();
+	});
+
+	it("copy log ref resets to its label after 2 s", async () => {
+		vi.useFakeTimers();
+		try {
+			renderView();
+			await act(async () => {
+				fireEvent.click(screen.getByRole("button", { name: "copy log ref" }));
+			});
+			expect(
+				screen.getByRole("button", { name: "copied" }),
+			).toBeInTheDocument();
+			await act(async () => {
+				vi.advanceTimersByTime(2000);
+			});
+			expect(
+				screen.getByRole("button", { name: "copy log ref" }),
+			).toBeInTheDocument();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("counts merged terminals held and picks the typical band at the run's awake hour", () => {
+		const term = (
+			sessionId: string,
+			side: InsightsMemoryTerminalRow["side"],
+		): InsightsMemoryTerminalRow => ({
+			sessionId,
+			side,
+			processSessionId: null,
+			workspaceId: null,
+			worktreeId: null,
+			provider: "claude",
+			state: "live",
+			rows: 100,
+			estLast: 5 * MB,
+			deltaRun: 0,
+		});
+		const { container } = renderView({
+			runs: [{ ...run, awakeMs: 3.5 * H }],
+			terminals: [
+				term("a", "renderer"),
+				term("a", "main"),
+				term("b", "renderer"),
+			],
+			typical: [
+				{ hour: 0, p25: 100 * MB, p75: 200 * MB, runs: 5 },
+				null,
+				null,
+				{ hour: 3, p25: 700 * MB, p75: 800 * MB, runs: 5 },
+			],
+		});
+		const tiles = [...container.querySelectorAll(".idb-stats--mem .idb-stat")];
+		expect(tiles[0].querySelector(".s")?.textContent).toContain(
+			"above typical 700 MB–800 MB",
+		);
+		expect(tiles[1].querySelector(".s")?.textContent).toMatch(/^2 held · /);
 	});
 });

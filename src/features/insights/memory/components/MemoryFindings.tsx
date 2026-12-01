@@ -2,12 +2,13 @@
 // and color, a per-rule title and description, time, the log ref an agent
 // greps `memory-warnings.jsonl` for, `copy log ref`, and `acknowledge`
 // (disabled while capture is off, spec §11a.3).
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type React from "react";
 import type { InsightsMemoryFinding } from "../../../../../shared/contracts/commands.js";
 import { formatBytes } from "../logic/memory-view-model.js";
 
 const MB = 1024 * 1024;
+const COPIED_RESET_MS = 2_000;
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const SEVERITY_GLYPH: Record<InsightsMemoryFinding["severity"], string> = {
 	critical: "!",
@@ -113,6 +114,11 @@ function FindingRow({
 	onAck: (findingId: string) => void;
 }): React.ReactElement {
 	const [copied, setCopied] = useState(false);
+	useEffect(() => {
+		if (!copied) return undefined;
+		const id = setTimeout(() => setCopied(false), COPIED_RESET_MS);
+		return () => clearTimeout(id);
+	}, [copied]);
 	const { title, detail } = describeFinding(finding);
 	const acked = finding.acknowledgedAt !== null;
 	const copy = () => {
