@@ -1208,3 +1208,43 @@ describe("default terminal factory", () => {
 		}
 	});
 });
+
+describe("memory stats", () => {
+	it("lists a written session as unattached and unreleased", () => {
+		const { registry } = setup();
+		registry.write(ID, "hello");
+		expect(registry.stats()).toEqual([
+			{
+				sessionId: ID,
+				rowsHeld: expect.any(Number),
+				cols: SMALL.cols,
+				altScreen: false,
+				attached: false,
+				released: false,
+			},
+		]);
+		expect(registry.stats()[0]?.rowsHeld).toBeGreaterThan(0);
+	});
+
+	it("drops a session once released and detached", () => {
+		const { registry } = setup();
+		const handle = registry.attach(ID, newContainer());
+		registry.release(ID);
+		expect(registry.stats()).toEqual([
+			expect.objectContaining({
+				sessionId: ID,
+				attached: true,
+				released: true,
+			}),
+		]);
+		registry.detach(handle);
+		expect(registry.stats()).toEqual([]);
+	});
+
+	it("reports isReleased only after release", () => {
+		const { registry } = setup();
+		expect(registry.isReleased(ID)).toBe(false);
+		registry.release(ID);
+		expect(registry.isReleased(ID)).toBe(true);
+	});
+});
