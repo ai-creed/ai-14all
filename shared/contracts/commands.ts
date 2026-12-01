@@ -1048,6 +1048,8 @@ export type Ai14AllDesktopApi = {
 			arg?: { atMs?: number; idleSeconds?: number },
 		): Promise<{ ok: boolean; error?: string }>;
 		crashWorker(): Promise<{ ok: boolean; error?: string }>;
+		memorySample(): Promise<{ ok: boolean; error?: string }>;
+		seedMemoryFinding(): Promise<{ ok: boolean; error?: string }>;
 	};
 };
 

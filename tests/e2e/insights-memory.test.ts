@@ -2,7 +2,7 @@
  * Memory insights end-to-end coverage (Task 49): the dashboard's `memory`
  * view rendering REAL samples, the chip-bar badge lighting on a seeded
  * critical finding and clearing on acknowledge, the badge routing to the
- * memory tab (including from an overlay already on `overview`), and the
+ * memory tab (including into a detached dashboard on `overview`), and the
  * `memory-warnings.jsonl` open / acknowledged lines.
  *
  * Harness copied from tests/e2e/insights-dashboard.test.ts: the REAL built
@@ -77,42 +77,67 @@ async function bootToMainShell(page: Page): Promise<void> {
 	).toBeVisible({ timeout: 30_000 });
 }
 
-// `commands.ts` types `__insightsTest` without the memory seams; the bridge
-// (shared/models/insights-test-seam.ts) exposes them, so cast locally.
-type MemorySeam = {
-	memorySample(): Promise<{ ok: boolean }>;
-	seedMemoryFinding(): Promise<{ ok: boolean }>;
-};
-
 /**
- * Take one main memory sample, then report how many points the newest run
- * holds. The sampler ignores `sampleNow()` until capture is on and its first
- * async private-bytes read has resolved, so callers poll this.
+ * Take one main memory sample, then report how many points and terminal rows
+ * the newest run holds. The sampler ignores `sampleNow()` until capture is on
+ * and its first async private-bytes read has resolved, and terminal rows need
+ * the PTY, the renderer registry and a renderer report, so callers poll this.
  */
-async function sampleAndCount(page: Page): Promise<number> {
+async function sampleAndCount(
+	page: Page,
+): Promise<{ points: number; terminals: number }> {
 	return page.evaluate(async () => {
-		const seam = window.ai14all.__insightsTest as unknown as MemorySeam;
-		await seam.memorySample();
+		await window.ai14all.__insightsTest!.memorySample();
 		const memory = window.ai14all.insights.memory;
 		const runs = await memory.runs();
-		if (!runs.ok || runs.data.length === 0) return 0;
+		if (!runs.ok || runs.data.length === 0) return { points: 0, terminals: 0 };
 		const series = await memory.series(runs.data[0].appRunId, "run");
-		return series.ok ? series.data.points.length : 0;
+		return series.ok
+			? {
+					points: series.data.points.length,
+					terminals: series.data.terminals.length,
+				}
+			: { points: 0, terminals: 0 };
 	});
 }
 
 /** Sample until the current run holds at least `min` stored points. */
 async function takeSamples(page: Page, min: number): Promise<void> {
 	await expect
-		.poll(() => sampleAndCount(page), { timeout: 15_000, intervals: [500] })
+		.poll(async () => (await sampleAndCount(page)).points, {
+			timeout: 15_000,
+			intervals: [500],
+		})
 		.toBeGreaterThanOrEqual(min);
+}
+
+/** Sample until the current run's series carries at least one terminal row. */
+async function waitForTerminalRows(page: Page): Promise<void> {
+	await expect
+		.poll(async () => (await sampleAndCount(page)).terminals, {
+			timeout: 15_000,
+			intervals: [500],
+		})
+		.toBeGreaterThan(0);
+}
+
+/** Wait until main reports capture on with a loaded status snapshot. */
+async function waitForMemoryStatus(page: Page): Promise<void> {
+	await expect
+		.poll(
+			() =>
+				page.evaluate(async () => {
+					const s = await window.ai14all.insights.memory.getStatus();
+					return s.captureOn && s.status !== null;
+				}),
+			{ timeout: 15_000, intervals: [250] },
+		)
+		.toBe(true);
 }
 
 async function seedFinding(page: Page): Promise<void> {
 	const res = await page.evaluate(() =>
-		(
-			window.ai14all.__insightsTest as unknown as MemorySeam
-		).seedMemoryFinding(),
+		window.ai14all.__insightsTest!.seedMemoryFinding(),
 	);
 	expect(res.ok).toBe(true);
 }
@@ -125,7 +150,14 @@ function readWarningLines(): WarningLine[] {
 	return readFileSync(file, "utf8")
 		.split("\n")
 		.filter((l) => l.trim() !== "")
-		.map((l) => JSON.parse(l) as WarningLine);
+		.flatMap((l) => {
+			// A line can be mid-append when the poll reads it; skip it this round.
+			try {
+				return [JSON.parse(l) as WarningLine];
+			} catch {
+				return [];
+			}
+		});
 }
 
 const dot = () => page.locator(".insights-entry-button__dot");
@@ -171,6 +203,7 @@ test.afterEach(async () => {
 
 test("memory view renders with samples", async () => {
 	await takeSamples(page, 2);
+	await waitForTerminalRows(page);
 
 	await page.click(".insights-entry-button");
 	await expect(dashboard()).toBeVisible();
@@ -190,7 +223,7 @@ test("memory view renders with samples", async () => {
 	// Terminals table: at least one terminal row for the open slot.
 	await expect(
 		memoryView().locator('[data-zone="memory-terminals"] .row-term').first(),
-	).toBeVisible({ timeout: 15_000 });
+	).toBeVisible();
 	// Value tags: every value is labelled measured / estimated / approximate.
 	await expect(memoryView().locator(".idb-stats--mem")).toContainText(
 		/app memory now · (measured|approximate)/,
@@ -204,9 +237,11 @@ test("memory view renders with samples", async () => {
 });
 
 test("badge lights on a seeded critical finding and clears on acknowledge", async () => {
-	await expect(dot()).toHaveCount(0);
 	// A real sample first, so the seed lands on the current run.
 	await takeSamples(page, 1);
+	// Status loaded with capture on and nothing open: no dot yet.
+	await waitForMemoryStatus(page);
+	await expect(dot()).toHaveCount(0);
 	await seedFinding(page);
 
 	await expect(criticalDot()).toBeVisible({ timeout: 10_000 });
@@ -218,6 +253,9 @@ test("badge lights on a seeded critical finding and clears on acknowledge", asyn
 	// With a badge, the chip routes straight to the memory tab.
 	await page.click(".insights-entry-button");
 	await expect(memoryView()).toBeVisible({ timeout: 10_000 });
+	await expect(
+		dashboard().getByRole("button", { name: "memory", exact: true }),
+	).toHaveClass(/\bon\b/);
 
 	const ack = memoryView().getByRole("button", {
 		name: "acknowledge",
@@ -242,8 +280,10 @@ test("badge chip switches a detached dashboard on overview to the memory tab", a
 	await takeSamples(page, 1);
 
 	await page.click(".insights-entry-button");
-	await page.click('[title="Detach into its own window"]');
-	const dash = await app.waitForEvent("window");
+	const [dash] = await Promise.all([
+		app.waitForEvent("window"),
+		page.click('[title="Detach into its own window"]'),
+	]);
 	await expect(dashboard()).toHaveCount(0);
 	const detached = dash.locator('[data-testid="insights-dashboard"]');
 	await expect(detached).toBeVisible();
