@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import type { ComponentProps, ReactNode } from "react";
 import { MainColumnChrome } from "../../../src/app/components/MainColumnChrome";
 import type { InsightsMemoryStatusSnapshot } from "../../../shared/contracts/commands";
@@ -15,14 +21,16 @@ vi.mock("../../../src/app/components/PhoneBridgeEntryButton", () => ({
 }));
 
 function stubMemory(snapshot: InsightsMemoryStatusSnapshot) {
+	const getStatus = vi.fn().mockResolvedValue(snapshot);
 	(window as unknown as { ai14all: unknown }).ai14all = {
 		insights: {
 			memory: {
-				getStatus: vi.fn().mockResolvedValue(snapshot),
+				getStatus,
 				onStatus: vi.fn().mockReturnValue(() => {}),
 			},
 		},
 	};
+	return getStatus;
 }
 
 function snapshot(
@@ -78,10 +86,14 @@ afterEach(() => {
 
 describe("MainColumnChrome insights chip memory badge", () => {
 	it("shows no dot when only notices are unacknowledged", async () => {
-		stubMemory(snapshot({ warning: 0, critical: 0, notice: 4 }));
+		const getStatus = stubMemory(
+			snapshot({ warning: 0, critical: 0, notice: 4 }),
+		);
 		renderChrome();
+		await waitFor(() => expect(getStatus).toHaveBeenCalled());
+		await act(async () => {});
 		const chip = screen.getByTestId("insights-entry-button");
-		await Promise.resolve();
+		expect(chip).toHaveAttribute("title", "Insights dashboard");
 		expect(chip.querySelector(".insights-entry-button__dot")).toBeNull();
 	});
 
@@ -103,5 +115,14 @@ describe("MainColumnChrome insights chip memory badge", () => {
 		);
 		expect(onOpenInsightsMemory).toHaveBeenCalledTimes(1);
 		expect(onOpenInsights).not.toHaveBeenCalled();
+	});
+
+	it("falls back to onOpenInsights when the dot shows without onOpenInsightsMemory", async () => {
+		stubMemory(snapshot({ warning: 1, critical: 0, notice: 0 }));
+		const { onOpenInsights } = renderChrome();
+		fireEvent.click(
+			await screen.findByLabelText("Insights — memory: 1 warning"),
+		);
+		expect(onOpenInsights).toHaveBeenCalledTimes(1);
 	});
 });

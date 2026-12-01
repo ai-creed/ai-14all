@@ -8,9 +8,6 @@
  * the prototype's static-markup #ov-body/#ws-body view-toggle IDs, which the
  * real component switches via conditional rendering) is dropped. */
 @layer app.components {
-	.insights-entry-button {
-		position: relative;
-	}
 	.insights-entry-button__dot {
 		display: inline-block;
 		width: 6px;
