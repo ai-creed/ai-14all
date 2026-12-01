@@ -1,0 +1,207 @@
+// @vitest-environment jsdom
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import type {
+	InsightsMemoryPoint,
+	InsightsMemoryTerminalRow,
+} from "../../../../../shared/contracts/commands.js";
+import { MemoryProcesses } from "../../../../../src/features/insights/memory/components/MemoryProcesses.js";
+import { MemoryTerminalTable } from "../../../../../src/features/insights/memory/components/MemoryTerminalTable.js";
+import { buildTerminalTable } from "../../../../../src/features/insights/memory/logic/memory-view-model.js";
+import type { WorkspaceIndex } from "../../../../../src/features/insights/workspaceRows.js";
+
+const MB = 1024 * 1024;
+const H = 3_600_000;
+
+function term(
+	sessionId: string,
+	side: InsightsMemoryTerminalRow["side"],
+	estMB: number,
+	overrides: Partial<InsightsMemoryTerminalRow> = {},
+): InsightsMemoryTerminalRow {
+	return {
+		sessionId,
+		side,
+		processSessionId: `ps-${sessionId}`,
+		workspaceId: "ws1",
+		worktreeId: "wt1",
+		provider: "claude",
+		state: "live",
+		rows: 1000,
+		estLast: estMB * MB,
+		deltaRun: 1 * MB,
+		...overrides,
+	};
+}
+
+const workspaces: WorkspaceIndex = [
+	{
+		workspaceId: "ws1",
+		title: "blackroom",
+		repoId: null,
+		rootPath: "/repo",
+		worktreeCount: 1,
+	},
+];
+
+function table(rows: InsightsMemoryTerminalRow[], notAttributed = 500 * MB) {
+	return buildTerminalTable(
+		rows,
+		{ "ps-a": "claude main", "ps-b": "zsh" },
+		workspaces,
+		notAttributed,
+	);
+}
+
+function point(
+	i: number,
+	overrides: Partial<InsightsMemoryPoint> = {},
+): InsightsMemoryPoint {
+	return {
+		ts: i * H,
+		total: 1000 * MB,
+		terminalsEst: 40 * MB,
+		notAttributed: 960 * MB,
+		series: {
+			main: { bytes: 300 * MB, label: "measured" },
+			renderer: { bytes: 250 * MB, label: "measured" },
+			insightsWindow: null,
+			gpu: { bytes: 200 * MB, label: "approximate" },
+			helpers: { bytes: 100 * MB, label: "approximate" },
+			mainHeap: { bytes: 120 * MB, label: "measured" },
+			rendererHeap: { bytes: 140 * MB, label: "measured" },
+		},
+		rendererStale: false,
+		aggregated: false,
+		...overrides,
+	};
+}
+
+function cellFor(container: HTMLElement, name: RegExp): HTMLElement {
+	const cells = [
+		...container.querySelectorAll<HTMLElement>(".mem-procs .idb-cell"),
+	];
+	const cell = cells.find((c) =>
+		name.test(c.querySelector(".idb-cell-h .k")?.textContent ?? ""),
+	);
+	if (!cell) throw new Error(`no process cell ${name}`);
+	return cell;
+}
+
+describe("MemoryTerminalTable", () => {
+	it("an orphan row shows `orphan`", () => {
+		render(
+			<MemoryTerminalTable
+				rows={table([
+					term("a", "renderer", 10),
+					term("b", "renderer", 8, { state: "orphan", provider: null }),
+				])}
+				hasSamples
+			/>,
+		);
+		expect(screen.getByText("! orphan")).toBeInTheDocument();
+		expect(screen.getByText("● live")).toBeInTheDocument();
+	});
+
+	it("the all terminals total equals the sum of terminal totals", () => {
+		const { container } = render(
+			<MemoryTerminalTable
+				rows={table([
+					term("a", "renderer", 10),
+					term("a", "main", 9.5),
+					term("b", "renderer", 2.5),
+				])}
+				hasSamples
+			/>,
+		);
+		const totals = container.querySelector(".row-total");
+		const cells = [...(totals?.querySelectorAll(".cell") ?? [])].map(
+			(c) => c.textContent,
+		);
+		expect(cells[0]).toBe("all terminals");
+		expect(cells).toContain("22.0 MB");
+		expect(cells).toContain("12.5 MB");
+		expect(cells).toContain("9.5 MB");
+	});
+
+	it("renders the not attributed row and the footnote", () => {
+		const { container } = render(
+			<MemoryTerminalTable
+				rows={table([term("a", "renderer", 10)])}
+				hasSamples
+			/>,
+		);
+		const other = container.querySelector(".row-other");
+		expect(other?.querySelector(".cell")?.textContent).toBe("not attributed");
+		expect(other?.textContent).toContain("500 MB");
+		expect(
+			screen.getByText(
+				/estimates cover terminal cell storage; drawing layer and DOM excluded/,
+			),
+		).toBeInTheDocument();
+	});
+
+	it("empty rows render the no-samples copy", () => {
+		render(<MemoryTerminalTable rows={table([], 0)} hasSamples={false} />);
+		expect(screen.getByText("no memory samples yet")).toBeInTheDocument();
+		expect(screen.queryByText("all terminals")).not.toBeInTheDocument();
+	});
+});
+
+describe("MemoryProcesses", () => {
+	it("renders main, renderer, gpu and helpers; insights window only when present", () => {
+		const { container, rerender } = render(
+			<MemoryProcesses points={[point(0), point(1)]} />,
+		);
+		expect(container.querySelectorAll(".mem-procs .idb-cell")).toHaveLength(4);
+		const withWindow = point(1);
+		withWindow.series = {
+			...withWindow.series,
+			insightsWindow: { bytes: 90 * MB, label: "measured" },
+		};
+		rerender(<MemoryProcesses points={[point(0), withWindow]} />);
+		expect(container.querySelectorAll(".mem-procs .idb-cell")).toHaveLength(5);
+	});
+
+	it("tags an approximate GPU and a measured main", () => {
+		const { container } = render(<MemoryProcesses points={[point(0)]} />);
+		expect(
+			cellFor(container, /^gpu/).querySelector(".idb-cell-h .k")?.textContent,
+		).toBe("gpu · approximate");
+		expect(
+			cellFor(container, /^main/).querySelector(".idb-cell-h .k")?.textContent,
+		).toBe("main · measured");
+	});
+
+	it("draws a js heap line only where one exists", () => {
+		const { container } = render(
+			<MemoryProcesses points={[point(0), point(1)]} />,
+		);
+		expect(
+			cellFor(container, /^main/).querySelector(".mem-mini .heap"),
+		).toBeTruthy();
+		expect(
+			cellFor(container, /^gpu/).querySelector(".mem-mini .heap"),
+		).toBeNull();
+		expect(cellFor(container, /^gpu/).textContent).toContain("no JS heap");
+	});
+
+	it("dims and tags the renderer stale when the latest point is stale", () => {
+		const { container } = render(
+			<MemoryProcesses
+				points={[point(0), point(1, { rendererStale: true })]}
+			/>,
+		);
+		const renderer = cellFor(container, /^renderer/);
+		expect(renderer.classList.contains("is-stale")).toBe(true);
+		expect(renderer.querySelector(".mem-tag")?.textContent).toBe("stale");
+		expect(cellFor(container, /^main/).classList.contains("is-stale")).toBe(
+			false,
+		);
+	});
+
+	it("renders nothing without samples", () => {
+		const { container } = render(<MemoryProcesses points={[]} />);
+		expect(container.querySelector(".mem-procs")).toBeNull();
+	});
+});
