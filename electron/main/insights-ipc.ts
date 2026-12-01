@@ -33,6 +33,13 @@ export interface InsightsTestSeam {
 	 * after a worker death instead of only unit-testing the host.
 	 */
 	crashUsageWorker(): void;
+	/**
+	 * Take one main memory sample now. No-op while the sampler is stopped, and
+	 * produces nothing until its async private-bytes read has resolved once.
+	 */
+	memorySample(): void;
+	/** Insert one deterministic memory finding for e2e rendering. */
+	seedMemoryFinding(): void;
 }
 
 // Registers the three renderer-facing insights IPC handlers.
@@ -233,6 +240,14 @@ export function registerInsightsIpc(
 		}
 		if (type === "crashUsageWorker") {
 			testSeam.seam.crashUsageWorker();
+			return { ok: true };
+		}
+		if (type === "memorySample") {
+			testSeam.seam.memorySample();
+			return { ok: true };
+		}
+		if (type === "seedMemoryFinding") {
+			testSeam.seam.seedMemoryFinding();
 			return { ok: true };
 		}
 		if (!allowed.has(type)) return { ok: false, error: "unsupported_signal" };

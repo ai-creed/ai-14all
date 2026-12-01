@@ -246,6 +246,8 @@ describe("insights seam guard + appTime query", () => {
 				signal: vi.fn(),
 				crashWorker: vi.fn(),
 				crashUsageWorker: vi.fn(),
+				memorySample: vi.fn(),
+				seedMemoryFinding: vi.fn(),
 			},
 			env: {},
 		});
@@ -281,6 +283,47 @@ describe("insights seam guard + appTime query", () => {
 		});
 	});
 
+	it("memorySample and seedMemoryFinding route to their own seam methods under the flag", () => {
+		const ipc = stubIpcMain();
+		const seam = {
+			signal: vi.fn(),
+			crashWorker: vi.fn(),
+			crashUsageWorker: vi.fn(),
+			memorySample: vi.fn(),
+			seedMemoryFinding: vi.fn(),
+		};
+		registerInsightsIpc(asIpc(ipc), host(), vi.fn(), {
+			seam,
+			env: { AI14ALL_E2E: "1" },
+		});
+		expect(ipc.invoke(INSIGHTS_TEST_CHANNEL, { type: "memorySample" })).toEqual(
+			{ ok: true },
+		);
+		expect(seam.memorySample).toHaveBeenCalledTimes(1);
+		expect(seam.seedMemoryFinding).not.toHaveBeenCalled();
+		expect(
+			ipc.invoke(INSIGHTS_TEST_CHANNEL, { type: "seedMemoryFinding" }),
+		).toEqual({ ok: true });
+		expect(seam.seedMemoryFinding).toHaveBeenCalledTimes(1);
+		expect(seam.signal).not.toHaveBeenCalled();
+	});
+
+	it("memorySample and seedMemoryFinding are refused without the flag, seam untouched", () => {
+		const ipc = stubIpcMain();
+		const seam = {
+			signal: vi.fn(),
+			crashWorker: vi.fn(),
+			crashUsageWorker: vi.fn(),
+			memorySample: vi.fn(),
+			seedMemoryFinding: vi.fn(),
+		};
+		registerInsightsIpc(asIpc(ipc), host(), vi.fn(), { seam, env: {} });
+		// Channel is not registered at all; the seam must stay untouched.
+		expect(ipc.has(INSIGHTS_TEST_CHANNEL)).toBe(false);
+		expect(seam.memorySample).not.toHaveBeenCalled();
+		expect(seam.seedMemoryFinding).not.toHaveBeenCalled();
+	});
+
 	it("with the flag it accepts ONLY enumerated signals and rejects anything else", () => {
 		expect(isInsightsTestSeamEnabled({ AI14ALL_E2E: "1" })).toBe(true);
 		const ipc = stubIpcMain();
@@ -288,6 +331,8 @@ describe("insights seam guard + appTime query", () => {
 			signal: vi.fn(),
 			crashWorker: vi.fn(),
 			crashUsageWorker: vi.fn(),
+			memorySample: vi.fn(),
+			seedMemoryFinding: vi.fn(),
 		};
 		registerInsightsIpc(asIpc(ipc), host(), vi.fn(), {
 			seam,

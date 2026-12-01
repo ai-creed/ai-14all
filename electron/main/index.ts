@@ -969,6 +969,9 @@ app.whenReady().then(async () => {
 					signal: (type, arg) => appFocusCollector.signal(type, arg),
 					crashWorker: () => insightsHost.crashWorkerForTest(),
 					crashUsageWorker: () => usageHost.crashWorkerForTest(),
+					// memorySampler is created after registerIpcHandlers: resolve lazily.
+					memorySample: () => memorySampler?.sampleNow(),
+					seedMemoryFinding: () => insightsHost.seedMemoryFindingForTest(),
 				}
 			: undefined,
 		installUpdate: () => updateService.installUpdate(),
