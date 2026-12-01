@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { IpcMain } from "electron";
+import Database from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
 import {
 	applyInsightsConsent,
@@ -10,6 +11,9 @@ import {
 } from "../../../electron/main/insights-ipc.js";
 import type { InsightsHost } from "../../../electron/main/services/insights-host.js";
 import { SettingsService } from "../../../services/settings/settings-service.js";
+import { assembleMemorySample } from "../../../services/insights/memory/assemble-sample.js";
+import { insertObservation } from "../../../services/insights/store/observations.js";
+import { migrate } from "../../../services/insights/store/schema.js";
 import type { PersistedSettingsV1 } from "../../../shared/models/persisted-settings.js";
 import {
 	buildInsightsTestBridge,
@@ -486,6 +490,74 @@ describe("insights seam guard + appTime query", () => {
 				metrics,
 				report,
 			});
+		});
+
+		it("sanitizes hostile ids so the resulting sample can be stored", () => {
+			const { memory, send } = setup();
+			const long = "x".repeat(500);
+			send({
+				metrics,
+				report: {
+					entries: [
+						{
+							...entry,
+							processSessionId: "/Users/me/repo",
+							workspaceId: "~x",
+							worktreeId: "C:\\x",
+							provider: "p".repeat(65),
+						},
+						{ ...entry, sessionId: "a/b" },
+						{ ...entry, sessionId: long },
+						{ ...entry, sessionId: "s2", workspaceId: "D:/x", provider: "~p" },
+					],
+					expected: [
+						{ terminalSessionId: "t", processSessionId: "p" },
+						{ terminalSessionId: "\\\\host\\x", processSessionId: "p" },
+						{ terminalSessionId: "t2", processSessionId: long },
+					],
+				},
+			});
+			const accepted = memory.accept.mock.calls[0]?.[1] as {
+				metrics: typeof metrics;
+				report: never;
+			};
+			expect(accepted.report).toEqual({
+				entries: [
+					{
+						...entry,
+						processSessionId: null,
+						workspaceId: null,
+						worktreeId: null,
+						provider: null,
+					},
+					{ ...entry, sessionId: "s2", workspaceId: null, provider: null },
+				],
+				expected: [{ terminalSessionId: "t", processSessionId: "p" }],
+			});
+			const db = new Database(":memory:");
+			migrate(db);
+			const ts = 1_000_000;
+			const sample = assembleMemorySample({
+				ts,
+				appRunId: "run-1",
+				processes: [],
+				main: {
+					privateBytes: 1,
+					heapUsed: 1,
+					heapTotal: 1,
+					external: 1,
+					arrayBuffers: 1,
+				},
+				mirrors: {
+					records: [],
+					expectedMainSessionIds: [],
+					duplicateMirrorIds: [],
+				},
+				mainWindow: { receivedAt: ts, ...accepted },
+				insightsWindow: null,
+				insightsWindowOpen: false,
+			});
+			expect(insertObservation(db, { ...sample, ingestedAt: ts })).toBe(true);
 		});
 
 		it("forces entries/expected null for the insights window", () => {
