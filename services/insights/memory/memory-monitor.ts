@@ -33,24 +33,16 @@ import {
 import { createRunTracker, runEndsFor, type RunEvent } from "./run-tracker.js";
 import { isRepresented, thinMemory } from "./thinning.js";
 import { resolveSampleTotals, type FootprintCarry } from "./totals.js";
+import type {
+	InsightsWorkerToMain,
+	MemoryMonitorDetail,
+} from "../worker-protocol.js";
 import {
 	createWindowAccumulator,
 	lateSampleWindow,
 	mergeLateSample,
 	type WindowInput,
 } from "./trend-windows.js";
-
-// Task 30 adds this message to InsightsWorkerToMain.
-export type MemoryStatusMessage = {
-	kind: "memoryStatus";
-	status: MemoryStatus;
-};
-
-type MonitorDetail = {
-	source: "sampler" | "worker" | "footprint";
-	message: string;
-	ms?: number;
-};
 
 /** Streaks and resolve timers never need more than 30 min; 60 min is the replay span. */
 const RESTORE_MS = 3_600_000;
@@ -126,7 +118,7 @@ export function createMemoryMonitor(deps: {
 	logsDir: string;
 	now(): number;
 	runFootprint: typeof runFootprint;
-	post(msg: MemoryStatusMessage): void;
+	post(msg: Extract<InsightsWorkerToMain, { kind: "memoryStatus" }>): void;
 	readOnly?: boolean;
 }) {
 	const { db } = deps;
@@ -396,7 +388,7 @@ export function createMemoryMonitor(deps: {
 		deps.post({ kind: "memoryStatus", status });
 	}
 
-	function monitorLine(appRunId: string, detail: MonitorDetail): void {
+	function monitorLine(appRunId: string, detail: MemoryMonitorDetail): void {
 		log.append({ ts: deps.now(), event: "monitor", appRunId, detail });
 	}
 
@@ -730,7 +722,7 @@ export function createMemoryMonitor(deps: {
 			}
 			postStatus();
 		},
-		monitor(detail: MonitorDetail): void {
+		monitor(detail: MemoryMonitorDetail): void {
 			monitorLine(current?.id ?? "", detail);
 		},
 		seedFindingForTest(): void {
