@@ -394,6 +394,75 @@ describe("memoryRuns", () => {
 	});
 });
 
+describe("memoryRuns summary cache", () => {
+	const privateBytes = (n: number) => ({
+		main: { ...sampleFixture().main, privateBytes: n },
+	});
+
+	it("refreshes a summarized run when a new sample arrives", () => {
+		sample(RUN, NOW - 60_000);
+		expect(memoryRuns(db, NOW)[0]?.peakTotal).toBe(450_000_000);
+		sample(RUN, NOW - 30_000, privateBytes(GB));
+		expect(memoryRuns(db, NOW)[0]).toMatchObject({
+			peakTotal: GB + 300_000_000,
+			awakeMs: 30_000,
+		});
+	});
+
+	it("keeps peak and awake time across thinning", () => {
+		sample(RUN, B0 + 1_000);
+		sample(RUN, B0 + 31_000, privateBytes(160_000_000));
+		const before = memoryRuns(db, NOW);
+		thinMemory(db, NOW, () => new Map());
+		expect(memoryRuns(db, NOW)).toEqual(before);
+	});
+
+	it("applies a stored footprint to later raw samples' peak", () => {
+		const processes = [...sampleFixture().processes, GPU];
+		sample(RUN, NOW - 90_000, { processes });
+		insert("app.memory.footprint", RUN, NOW - 90_000, {
+			v: 1,
+			results: [{ pid: 300, type: "GPU", footprintBytes: 90_000_000 }],
+			failed: false,
+		});
+		expect(memoryRuns(db, NOW)[0]?.peakTotal).toBe(540_000_000);
+	});
+
+	it("never serves one database's summary for another's run", () => {
+		sample(RUN, NOW - 60_000);
+		expect(memoryRuns(db, NOW)[0]?.peakTotal).toBe(450_000_000);
+		db = new Database(":memory:");
+		migrate(db);
+		sample(RUN, NOW - 60_000, privateBytes(GB));
+		expect(memoryRuns(db, NOW)[0]?.peakTotal).toBe(GB + 300_000_000);
+	});
+
+	it("adds a run to the typical baseline once it ends", () => {
+		const prior = (n: number, end: boolean) => {
+			const id = `prior-${n}`;
+			const start = NOW - (10 - n) * 2 * HOUR;
+			sample(id, start);
+			for (let k = 0; k < 6; k++) {
+				insert(
+					"app.memory.window",
+					id,
+					start + (k + 1) * 600_000,
+					windowRow(k * 600_000, n * GB),
+				);
+			}
+			if (end) marker("run-end", id, start + HOUR);
+		};
+		prior(1, true);
+		prior(2, true);
+		prior(3, false);
+		expect(memoryTypical(db, "other", [0])).toEqual([null]);
+		marker("run-end", "prior-3", NOW - 7 * 2 * HOUR + HOUR);
+		expect(memoryTypical(db, "other", [0])).toEqual([
+			{ hour: 0, p25: 1.5 * GB, p75: 2.5 * GB, runs: 3 },
+		]);
+	});
+});
+
 describe("memoryFindings", () => {
 	it("lists the run's findings", () => {
 		upsertFinding(db, finding({ findingId: "a" }));
