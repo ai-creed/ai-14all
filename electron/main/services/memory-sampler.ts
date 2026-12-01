@@ -220,14 +220,32 @@ export class MemorySampler implements InsightsCollector {
 	}
 }
 
-/** Arms and disarms several collectors as one; stop() concatenates their spans. */
+/**
+ * Arms and disarms several collectors as one; stop() concatenates their spans.
+ * Each collector is isolated, so one that throws cannot leave another running
+ * after consent is withdrawn.
+ */
 export function compositeCollector(
 	...collectors: InsightsCollector[]
 ): InsightsCollector {
 	return {
 		start: () => {
-			for (const c of collectors) c.start();
+			for (const c of collectors) {
+				try {
+					c.start();
+				} catch (error) {
+					console.error("[insights] collector start failed:", error);
+				}
+			}
 		},
-		stop: () => collectors.flatMap((c) => c.stop()),
+		stop: () =>
+			collectors.flatMap((c) => {
+				try {
+					return c.stop();
+				} catch (error) {
+					console.error("[insights] collector stop failed:", error);
+					return [];
+				}
+			}),
 	};
 }

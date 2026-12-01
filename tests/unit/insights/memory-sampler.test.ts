@@ -336,6 +336,35 @@ describe("compositeCollector", () => {
 	});
 });
 
+describe("compositeCollector isolation", () => {
+	it("a throwing collector never stops the others from starting or stopping", () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const calls: string[] = [];
+		const span = { kind: "x" } as never;
+		const bad = {
+			start: () => {
+				throw new Error("start boom");
+			},
+			stop: (): never[] => {
+				throw new Error("stop boom");
+			},
+		};
+		const good = {
+			start: () => calls.push("start"),
+			stop: () => {
+				calls.push("stop");
+				return [span];
+			},
+		};
+		const c = compositeCollector(bad, good);
+		expect(() => c.start()).not.toThrow();
+		expect(c.stop()).toEqual([span]);
+		expect(calls).toEqual(["start", "stop"]);
+		expect(error).toHaveBeenCalledTimes(2);
+		error.mockRestore();
+	});
+});
+
 describe("samplerMonitorDetail", () => {
 	it("maps a slow tick and a sampler error to sampler monitor details", () => {
 		expect(samplerMonitorDetail({ event: "slow-tick", ms: 25 })).toEqual({
