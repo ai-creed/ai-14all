@@ -1,6 +1,6 @@
 # Memory insights — app memory over time, per-terminal attribution, leak findings, quiet badge
 
-**Date:** 2026-12-02 · **Status:** design approved (2026-12-02), revised after spec review rounds 1–2 (mirror dedupe, expected renderer set, suspend/resume, thinning statistics, persisted trend windows), not yet implemented
+**Date:** 2026-12-02 · **Status:** design approved (2026-12-02), revised after spec review rounds 1–2 (mirror dedupe, expected renderer set, suspend/resume, thinning statistics, persisted trend windows), **implemented (2026-12-02)**
 **Prototype (approved 2026-12-02):** `docs/design-specs/2026-12-02-memory-insights-prototype.html`
 **Builds on:** insights capture module (`services/insights/`, `electron/main/services/insights-host.ts`),
 insights dashboard slice 1 (`docs/design-specs/2026-07-28-insights-dashboard-design.md`),
@@ -101,6 +101,11 @@ Measured with a probe app and compared against `footprint` (the Activity Monitor
   Retry on the next 5-minute tick.
 - The builder measures `footprint`'s cost in the first task and records it here. If it is unacceptable,
   the fallback is approximate-only for GPU/helpers.
+- **Measured cost:** median about 52 ms over 10 runs on two Electron (Slack Helper) pids, range
+  51–57 ms. That is under the 500 ms budget, so GPU/helpers stay **measured** and the approximate-only
+  fallback was not needed.
+- **Parser:** it reads the per-process header lines, `<name> [pid]: … Footprint: N <unit>`.
+- Windows/Linux footprint is unsupported; values there stay approximate.
 
 ## 5. What is sampled
 
@@ -165,6 +170,10 @@ drawing layer and DOM are excluded and stated as such in the UI.
 - No terminal text, titles, cwd or paths. `assertNoAbsolutePathsDeep` already enforces paths at insert.
 - Workspace display names are resolved in the dashboard from the renderer's workspace index, exactly as
   the workspaces view does today.
+- **Implementation deviation:** worktree ids are absolute worktree paths in this app, and some
+  workspace ids are path-keyed. The store path guard rejected these and silently stopped capture (found
+  by e2e). So renderer entries **never store `worktreeId`** (always null), and `workspaceId` is stored
+  only when it contains no `/` or `\` (path-keyed workspaces store null).
 
 ## 6. Storage
 
@@ -191,6 +200,10 @@ drawing layer and DOM are excluded and stated as such in the UI.
   - it is stored as kind `app.memory.agg` with a deterministic `eventId` (run + bucket start), so a
     rerun of thinning is idempotent.
   - Raw rows are deleted only after their aggregate commits.
+  - Aggregates carry `sampleTs`. **Late-sample rule (lossless):** a raw sample whose timestamp is
+    already represented in an aggregate is dropped. A late sample that is unique is merged into the
+    existing aggregate in the same transaction as its raw delete. Thinning isolates failures per
+    bucket: a bad bucket keeps its raw rows and the other buckets continue.
 - **Historical queries over aggregates** use only those fields:
   - charts plot the bucket `mean`, with the `min`–`max` band available to the tooltip;
   - the terminals table for a past range shows each terminal's `estLast` of the last bucket in range,
@@ -212,6 +225,8 @@ drawing layer and DOM are excluded and stated as such in the UI.
     sample (`terminalsEstLast`, for the `heap-trend` terminal-growth guard); and `notAttributedMin`
     (measured main + main-window renderer minus all terminal estimates, the `unattributed-growth`
     series). Renderer fields are null for a window whose renderer part was stale throughout.
+  - **Implemented additions:** each window also carries `ruleTotalMean`, `sampledMs`, `sampleTs` and
+    `lastSampleTs`.
   - Ids and numbers only. Deterministic `eventId` (run + `windowIndex`), so a re-close after a restart
     is idempotent.
   - **Never thinned.** Kept with the 365-day retention (at most 144 rows per awake day).
@@ -280,6 +295,7 @@ record any change here).
 - **Gold** (`--warning`) when an open, unacknowledged **warning** exists. **Red** (`--danger`) when a
   **critical** one exists.
 - **Notices never light the badge.**
+- **Hidden while capture is off.**
 - Hover/focus: a one-line summary. The chip's `aria-label` carries the same text, so the meaning is
   never color alone. Click opens Insights on the memory view.
 - No toast, sound or count.
@@ -287,6 +303,12 @@ record any change here).
   counts) on change → host → main → renderer event `insights:memoryStatus`.
 - **Pull-on-mount**, like `InsightsNotice`'s `checkNoticePending`, so a status emitted while the
   renderer was not listening is not lost.
+- **Routing:** the overlay covers the chip bar, so badge-to-memory routing applies to the closed
+  overlay and the detached window. The e2e covers the detached window.
+- **Styles:** the memory view styles live in their own module, `src/styles/modules/insights-memory.css`
+  (split to respect the 800-line module cap). The badge dot stays in `insights.css`.
+- **Terminals table:** a terminal absent from the newest sample or bucket in range shows `exited`.
+  `orphan` comes only from open findings. A stale renderer part does not imply closed.
 
 **Dashboard memory view:** implement the approved prototype. It is a third tab, `memory`, next to
 `overview` and `workspaces`. Sections, top to bottom:
@@ -457,6 +479,27 @@ Must pass the ai-14all-ux-design conformance checklist in dark, light, warm and 
 7. **Badge click.** It opens the overlay in the main window on the memory tab. If the detached window
    is open, it focuses that window and switches it to the memory tab, which needs a `view` argument on
    the focus path in `insights-window.ts`.
+
+8. **Implementation decisions (from the plan).**
+   - **Reads with capture off:** a read-only worker, forked on demand, serves them. It is killed after
+     30 s idle, and killed before enable and before delete-all. The read-only shell never migrates or
+     writes. Verified by e2e.
+   - **Badge:** hidden while capture is off (§9).
+   - **Renderer identity:** taken from `event.sender`, never from the payload.
+   - **Attribution:** done across all hydrated workspaces.
+   - **Exactly-once application:** identity-based, including late samples. Boot reconciliation is bounded
+     by the 24 h raw retention. **Known limit:** a sample whose apply failed can be missed only if the
+     worker stays down for 24 h.
+   - **Detached-window labels:** taken from persisted restore state
+     (`snapshot.worktreeSessions[].processSessions`).
+   - **Findings in e2e:** the seeded finding (test seam only) is engine-independent. It is persisted,
+     logged and shown as `open` until acknowledged or the run ends.
+   - **Consent off:** sampler and reporter stop is proven by unit tests (sampler stop, reporter
+     disabled, IPC drop when not capturing). The e2e checks the host gate (no `app.memory` rows after
+     consent off) and that the read-only worker does not write.
+   - **Thresholds:** no change from the §7 starting values.
+   - **Known limits:** delete-all kills the read worker without awaiting its exit before `rm`
+     (Windows-only risk).
 
 ## 12. Left to the builder
 
