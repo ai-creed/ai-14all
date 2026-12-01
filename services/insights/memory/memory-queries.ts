@@ -365,6 +365,12 @@ function terminalStats(e: Entry): TerminalStat[] {
 	}));
 }
 
+/** A stale renderer report carries no renderer terminal list, so absence says nothing. */
+function isRendererUnknown(e: Entry): boolean {
+	if (e.kind === "raw") return e.sample.rendererStale;
+	return e.agg.rendererStaleSamples > 0 && e.agg.series.renderer.count === 0;
+}
+
 function terminalRows(
 	db: Database.Database,
 	scan: RunScan,
@@ -380,14 +386,7 @@ function terminalRows(
 	const present = new Set(
 		newest ? terminalStats(newest).map((t) => key(t.side, t.sessionId)) : [],
 	);
-	// A stale renderer report says nothing about which renderer terminals exist.
-	const rendererUnknown =
-		newest?.kind === "raw"
-			? newest.sample.rendererStale
-			: newest
-				? newest.agg.rendererStaleSamples > 0 &&
-					newest.agg.series.renderer.count === 0
-				: false;
+	const rendererUnknown = newest ? isRendererUnknown(newest) : false;
 	const earliest = new Map<string, TerminalStat>();
 	const latest = new Map<string, TerminalStat>();
 	for (const e of scan.entries) {

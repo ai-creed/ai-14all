@@ -289,6 +289,28 @@ describe("memorySeries", () => {
 		]);
 	});
 
+	it("keeps renderer terminals unchanged when the newest sample is renderer-stale", () => {
+		sample(RUN, NOW - 60_000);
+		sample(RUN, NOW - 30_000, { mainMirrors: [], rendererStale: true });
+		const { terminals } = memorySeries(db, RUN, "run", NOW);
+		expect(terminals.map((t) => [t.side, t.state])).toEqual([
+			["main", "exited"],
+			["renderer", "live"],
+		]);
+	});
+
+	it("keeps renderer terminals unchanged when the newest bucket is renderer-stale", () => {
+		sample(RUN, B0 + 1_000);
+		sample(RUN, B0 + BUCKET + 1_000, { mainMirrors: [], rendererStale: true });
+		thinMemory(db, NOW + DAY, () => new Map());
+		const { points, terminals } = memorySeries(db, RUN, "run", NOW + DAY);
+		expect(points.every((p) => p.aggregated)).toBe(true);
+		expect(terminals.map((t) => [t.side, t.state])).toEqual([
+			["main", "exited"],
+			["renderer", "live"],
+		]);
+	});
+
 	it("marks an aggregate point renderer-stale when no sample carried a renderer value", () => {
 		sample(RUN, B0 + 1_000, { rendererStale: true });
 		thinMemory(db, NOW, () => new Map());
