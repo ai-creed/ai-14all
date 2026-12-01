@@ -15,7 +15,11 @@ import type { Finding } from "../../../../services/insights/memory/rule-engine.j
 import { thinMemory } from "../../../../services/insights/memory/thinning.js";
 import { insertObservation } from "../../../../services/insights/store/observations.js";
 import { migrate } from "../../../../services/insights/store/schema.js";
-import { mirrorRecord, sampleFixture } from "./fixtures.js";
+import {
+	mirrorRecord,
+	rendererPartFixture,
+	sampleFixture,
+} from "./fixtures.js";
 
 const BUCKET = 1_800_000;
 const HOUR = 3_600_000;
@@ -231,6 +235,58 @@ describe("memorySeries", () => {
 		thinMemory(db, NOW, () => new Map());
 		const { terminals } = memorySeries(db, RUN, "run", NOW);
 		expect(terminals.find((t) => t.side === "main")?.state).toBe("exited");
+	});
+
+	it("reports a terminal absent from the newest sample as exited with its last observation", () => {
+		const gone = {
+			mainMirrors: [],
+			mainWindow: rendererPartFixture({ entries: [] }),
+		};
+		sample(RUN, NOW - 90_000);
+		sample(RUN, NOW - 60_000, {
+			mainMirrors: [mirrorRecord({ rowsHeld: 200 })],
+		});
+		sample(RUN, NOW - 30_000, gone);
+		const { terminals } = memorySeries(db, RUN, "run", NOW);
+		expect(terminals.map((t) => [t.side, t.state])).toEqual([
+			["main", "exited"],
+			["renderer", "exited"],
+		]);
+		expect(terminals.find((t) => t.side === "main")).toMatchObject({
+			estLast: 2 * EST_100x80,
+			deltaRun: EST_100x80,
+		});
+	});
+
+	it("keeps a terminal present in every sample live", () => {
+		sample(RUN, NOW - 60_000);
+		sample(RUN, NOW - 30_000);
+		const { terminals } = memorySeries(db, RUN, "run", NOW);
+		expect(terminals.map((t) => t.state)).toEqual(["live", "live"]);
+	});
+
+	it("lets an open orphan finding win over absence from the newest sample", () => {
+		sample(RUN, NOW - 60_000);
+		sample(RUN, NOW - 30_000, { mainMirrors: [] });
+		upsertFinding(db, finding());
+		const { terminals } = memorySeries(db, RUN, "run", NOW);
+		expect(terminals.find((t) => t.side === "main")?.state).toBe("orphan");
+		expect(terminals.find((t) => t.side === "renderer")?.state).toBe("live");
+	});
+
+	it("reports a terminal absent from the newest aggregate bucket as exited", () => {
+		sample(RUN, B0 + 1_000);
+		sample(RUN, B0 + BUCKET + 1_000, {
+			mainMirrors: [],
+			mainWindow: rendererPartFixture({ entries: [] }),
+		});
+		thinMemory(db, NOW + DAY, () => new Map());
+		const { points, terminals } = memorySeries(db, RUN, "run", NOW + DAY);
+		expect(points.every((p) => p.aggregated)).toBe(true);
+		expect(terminals.map((t) => [t.side, t.state])).toEqual([
+			["main", "exited"],
+			["renderer", "exited"],
+		]);
 	});
 
 	it("marks an aggregate point renderer-stale when no sample carried a renderer value", () => {

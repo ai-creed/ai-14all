@@ -376,6 +376,18 @@ function terminalRows(
 			.filter((f) => f.state === "open" && f.rule === "orphan-terminal")
 			.map((f) => key(f.process ?? "", f.subject ?? "")),
 	);
+	const newest = scan.entries.filter(inRange).at(-1);
+	const present = new Set(
+		newest ? terminalStats(newest).map((t) => key(t.side, t.sessionId)) : [],
+	);
+	// A stale renderer report says nothing about which renderer terminals exist.
+	const rendererUnknown =
+		newest?.kind === "raw"
+			? newest.sample.rendererStale
+			: newest
+				? newest.agg.rendererStaleSamples > 0 &&
+					newest.agg.series.renderer.count === 0
+				: false;
 	const earliest = new Map<string, TerminalStat>();
 	const latest = new Map<string, TerminalStat>();
 	for (const e of scan.entries) {
@@ -398,9 +410,11 @@ function terminalRows(
 				worktreeId: t.worktreeId,
 				provider: t.provider,
 				// Orphan only when an open finding confirms it; the sampled state is a single-sample signal.
+				// A terminal missing from the newest sample or bucket has been closed.
 				state: orphans.has(k)
 					? "orphan"
-					: t.state === "orphan"
+					: t.state === "orphan" ||
+						  (!present.has(k) && !(t.side === "renderer" && rendererUnknown))
 						? "exited"
 						: t.state,
 				rows: t.rows,
