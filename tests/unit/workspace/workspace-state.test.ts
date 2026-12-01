@@ -7,6 +7,7 @@ import {
 import {
 	createWorkspaceState,
 	workspaceReducer,
+	worktreeTerminalProcessIds,
 } from "../../../src/features/workspace/logic/workspace-state";
 import type { ProcessSession } from "../../../shared/models/process-session";
 import { PersistedWorktreeSessionSchema } from "../../../shared/models/persisted-workspace-state";
@@ -3750,5 +3751,25 @@ describe("session/recordProcessOutput — onlyIfTerminalSessionId stale-session 
 		expect(next.processSessionsById["P"]?.lastOutputPreview).toBe(
 			"live S2 bytes",
 		);
+	});
+});
+
+describe("worktreeTerminalProcessIds", () => {
+	it("lists slotted process ids followed by floating shell ids", () => {
+		expect(
+			worktreeTerminalProcessIds({
+				processSessionIds: ["p1", "p2"],
+				floatingShellIds: ["f1"],
+			}),
+		).toEqual(["p1", "p2", "f1"]);
+	});
+
+	it("returns an empty list for a session with no processes", () => {
+		expect(
+			worktreeTerminalProcessIds({
+				processSessionIds: [],
+				floatingShellIds: [],
+			}),
+		).toEqual([]);
 	});
 });

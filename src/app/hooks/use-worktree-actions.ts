@@ -5,9 +5,10 @@ import type {
 	RemoveWorktreePreview,
 } from "../../../shared/models/worktree-lifecycle";
 import { repository as repositoryClient } from "../../lib/desktop-client";
-import type {
-	WorkspaceAction,
-	WorkspaceState,
+import {
+	worktreeTerminalProcessIds,
+	type WorkspaceAction,
+	type WorkspaceState,
 } from "../../features/workspace/logic/workspace-state";
 
 type Options = {
@@ -87,7 +88,7 @@ export function useWorktreeActions(options: Options): UseWorktreeActions {
 			const session =
 				workspaceStateRef.current.sessionsByWorktreeId[worktreeId];
 			if (!session) return;
-			for (const processId of session.processSessionIds) {
+			for (const processId of worktreeTerminalProcessIds(session)) {
 				const process =
 					workspaceStateRef.current.processSessionsById[processId];
 				if (process?.terminalSessionId) {
@@ -98,7 +99,11 @@ export function useWorktreeActions(options: Options): UseWorktreeActions {
 					}
 					removeSession(process.terminalSessionId);
 				}
-				dispatch({ type: "session/closeProcess", worktreeId, processId });
+				dispatch(
+					session.floatingShellIds.includes(processId)
+						? { type: "session/closeFloatingShell", worktreeId, processId }
+						: { type: "session/closeProcess", worktreeId, processId },
+				);
 			}
 			// Clear the guard so a future worktree reusing the same id (same path)
 			// gets a fresh default shell instead of being skipped because the id
