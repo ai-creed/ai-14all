@@ -712,6 +712,7 @@ describe("TerminalPane", () => {
 			watchStateListener?.({
 				sessionId: "term-1",
 				phoneOwned: true,
+				wasPhoneOwned: false,
 				cols: 46,
 				rows: 20,
 				provider: "claude",

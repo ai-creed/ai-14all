@@ -25,6 +25,7 @@ export const TerminalErrorEventSchema = z.object({
 export const TerminalWatchStateEventSchema = z.object({
 	sessionId: z.string(),
 	phoneOwned: z.boolean(),
+	wasPhoneOwned: z.boolean(),
 	cols: z.number().int().positive().nullable(),
 	rows: z.number().int().positive().nullable(),
 	provider: z.string().nullable(),

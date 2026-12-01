@@ -22,6 +22,7 @@ const owned = (
 ): TerminalWatchStateEvent => ({
 	sessionId: "term-1",
 	phoneOwned: true,
+	wasPhoneOwned: false,
 	cols: 46,
 	rows: 58,
 	provider: "claude",
