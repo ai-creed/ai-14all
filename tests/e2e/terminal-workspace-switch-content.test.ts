@@ -692,27 +692,32 @@ test("R2-3 remount into a differently sized slot refits to the new slot", async 
 	// While main's panes are unmounted, shrink the window so main's slots come
 	// back at a different size, and hold attach so the guard can be settled
 	// before anything measures.
-	await setWindowSize(size.width - 180, size.height - 140);
-	await holdAttach(true);
 	try {
-		await selectSession(mainBtnA);
-		await expect(paneFor(state.s2)).toHaveCount(1, { timeout: 15_000 });
-		await settleSlotForOracle(state.s2);
-	} finally {
-		await holdAttach(false);
-	}
+		await setWindowSize(size.width - 180, size.height - 140);
+		await holdAttach(true);
+		try {
+			await selectSession(mainBtnA);
+			await expect(paneFor(state.s2)).toHaveCount(1, { timeout: 15_000 });
+			await settleSlotForOracle(state.s2);
+		} finally {
+			await holdAttach(false);
+		}
 
-	const oracle = await computeOracle(state.s2);
-	test.info().annotations.push({
-		type: "oracle-remount",
-		description: JSON.stringify(oracle),
-	});
-	assertOracleSane(oracle);
-	expect(
-		oracle.expCols !== previous.expCols || oracle.expRows !== previous.expRows,
-		"the remount slot must differ in geometry",
-	).toBe(true);
-	await expectFittedGeometry(state.s2, oracle);
+		const oracle = await computeOracle(state.s2);
+		test.info().annotations.push({
+			type: "oracle-remount",
+			description: JSON.stringify(oracle),
+		});
+		assertOracleSane(oracle);
+		expect(
+			oracle.expCols !== previous.expCols ||
+				oracle.expRows !== previous.expRows,
+			"the remount slot must differ in geometry",
+		).toBe(true);
+		await expectFittedGeometry(state.s2, oracle);
+	} finally {
+		await setWindowSize(size.width, size.height);
+	}
 });
 
 test("viewport DOM sync after switch", async () => {
