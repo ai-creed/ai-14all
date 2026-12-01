@@ -81,6 +81,29 @@ describe("resolveSampleTotals", () => {
 		expect(t.ruleTotal).toBe(450_000_000);
 	});
 
+	it("applies carry per pid: ruleTotal adds only measured helper bytes", () => {
+		const s = sampleFixture();
+		s.processes.push(
+			{ ...gpu(400, 10_000_000), type: "Utility" },
+			{ ...gpu(401, 20_000_000), type: "Utility" },
+		);
+		const carry: FootprintCarry = new Map([
+			[400, { bytes: 15_000_000, measuredAt: 5 }],
+		]);
+		const t = resolveSampleTotals(s, carry);
+		expect(t.helpers).toEqual({ bytes: 35_000_000, measured: false });
+		expect(t.total).toBe(450_000_000 + 35_000_000);
+		expect(t.ruleTotal).toBe(450_000_000 + 15_000_000);
+	});
+
+	it("treats Tab processes as renderers even when unreported", () => {
+		const s = sampleFixture();
+		s.processes.push({ ...gpu(500, 40_000_000), type: "Tab" });
+		const t = resolveSampleTotals(s, new Map());
+		expect(t.helpers.bytes).toBe(0);
+		expect(t.gpu).toBeNull();
+	});
+
 	it("nulls a stale renderer and excludes its entries", () => {
 		const t = resolveSampleTotals(
 			sampleFixture({ rendererStale: true }),

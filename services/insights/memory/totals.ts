@@ -1,7 +1,5 @@
 import type { AppMemory, RendererPart } from "./memory-payloads.js";
 
-export type AppMemoryPayload = AppMemory;
-
 export function estimateBytes(rows: number, cols: number): number {
 	return rows * cols * 12;
 }
@@ -26,18 +24,21 @@ export interface SampleTotals {
 function sumProcesses(
 	pids: AppMemory["processes"],
 	carry: FootprintCarry,
-): { bytes: number; measured: boolean } {
+): { bytes: number; measuredBytes: number; measured: boolean } {
 	let bytes = 0;
+	let measuredBytes = 0;
 	let measured = true;
 	for (const p of pids) {
 		const carried = carry.get(p.pid);
-		if (carried) bytes += carried.bytes;
-		else {
+		if (carried) {
+			bytes += carried.bytes;
+			measuredBytes += carried.bytes;
+		} else {
 			bytes += p.workingSetBytes;
 			measured = false;
 		}
 	}
-	return { bytes, measured };
+	return { bytes, measuredBytes, measured };
 }
 
 function rendererEstimate(part: RendererPart | null): number {
@@ -47,7 +48,7 @@ function rendererEstimate(part: RendererPart | null): number {
 }
 
 export function resolveSampleTotals(
-	sample: AppMemoryPayload,
+	sample: AppMemory,
 	carry: FootprintCarry,
 ): SampleTotals {
 	const mainWindow = sample.rendererStale ? null : sample.mainWindow;
@@ -57,14 +58,17 @@ export function resolveSampleTotals(
 		if (part) rendererPids.add(part.pid);
 	}
 	const others = sample.processes.filter(
-		(p) => p.type !== "Browser" && !rendererPids.has(p.pid),
+		(p) => p.type !== "Browser" && p.type !== "Tab" && !rendererPids.has(p.pid),
 	);
 	const gpuProcs = others.filter((p) => p.type === "GPU");
-	const gpu = gpuProcs.length > 0 ? sumProcesses(gpuProcs, carry) : null;
-	const helpers = sumProcesses(
+	const gpuSum = gpuProcs.length > 0 ? sumProcesses(gpuProcs, carry) : null;
+	const helperSum = sumProcesses(
 		others.filter((p) => p.type !== "GPU"),
 		carry,
 	);
+
+	const gpu = gpuSum && { bytes: gpuSum.bytes, measured: gpuSum.measured };
+	const helpers = { bytes: helperSum.bytes, measured: helperSum.measured };
 
 	const mainEst = sample.mainMirrors.reduce(
 		(n, m) => n + estimateBytes(m.rowsHeld, m.cols),
@@ -87,10 +91,7 @@ export function resolveSampleTotals(
 		terminalsEst,
 		terminalsEstBySide: { renderer: rendererEst, main: mainEst },
 		total: base + (gpu?.bytes ?? 0) + helpers.bytes,
-		ruleTotal:
-			base +
-			(gpu?.measured ? gpu.bytes : 0) +
-			(helpers.measured ? helpers.bytes : 0),
+		ruleTotal: base + (gpuSum?.measuredBytes ?? 0) + helperSum.measuredBytes,
 		notAttributed: main + (renderer ?? 0) - terminalsEst,
 		mainHeap: sample.main.heapUsed,
 		rendererHeap: mainWindow ? mainWindow.heapUsedBytes : null,

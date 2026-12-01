@@ -22,4 +22,7 @@ export const MEMORY_RULES = {
 	typicalRuns: 10,
 	typicalMinRuns: 3,
 	typicalFactor: 1.15,
+	typicalPercentile: 0.75,
+	typicalBucketAwakeMs: 3_600_000,
+	typicalMaxGapShare: 0.1,
 } as const;

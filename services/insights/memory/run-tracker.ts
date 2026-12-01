@@ -42,6 +42,9 @@ export function createRunTracker(_appRunId: string): {
 
 	return {
 		push(e) {
+			if (e.kind === "sample" && lastSample !== null && e.ts <= lastSample) {
+				return { gap: false, awakeMs: awakeAt(e.ts) };
+			}
 			if (first === null) first = e.ts;
 			let gap = false;
 			if (e.kind === "suspend") {

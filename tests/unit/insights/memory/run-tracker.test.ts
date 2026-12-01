@@ -9,10 +9,33 @@ const H = 3_600_000;
 
 describe("MEMORY_RULES", () => {
 	it("holds the starting thresholds", () => {
-		expect(MEMORY_RULES.gapMs).toBe(90_000);
-		expect(MEMORY_RULES.orphanSamples).toBe(3);
-		expect(MEMORY_RULES.ceilingBytes).toBe(3 * 1024 ** 3);
-		expect(MEMORY_RULES.footprintEnabled).toBe(true);
+		expect(MEMORY_RULES).toEqual({
+			gapMs: 90_000,
+			orphanSamples: 3,
+			countMismatchMs: 600_000,
+			heapTrendSlopeMBPerH: 2,
+			heapTrendR2: 0.8,
+			terminalGrowthShare: 0.25,
+			unattributedSlopeMBPerH: 50,
+			aboveTypicalHoldMs: 1_800_000,
+			ceilingHoldMs: 300_000,
+			ceilingBytes: 3 * 1024 ** 3,
+			windowAwakeMs: 600_000,
+			trendHorizonAwakeMs: 21_600_000,
+			minTrendWindows: 18,
+			resolveAfterMs: 1_800_000,
+			footprintEveryMs: 300_000,
+			footprintTimeoutMs: 2_000,
+			footprintEnabled: true,
+			aggBucketMs: 1_800_000,
+			rawRetentionMs: 86_400_000,
+			typicalRuns: 10,
+			typicalMinRuns: 3,
+			typicalFactor: 1.15,
+			typicalPercentile: 0.75,
+			typicalBucketAwakeMs: 3_600_000,
+			typicalMaxGapShare: 0.1,
+		});
 	});
 });
 
@@ -54,6 +77,15 @@ describe("createRunTracker", () => {
 		expect(t.suspendedIntervals()).toEqual([[10_000, 70_000]]);
 		expect(r.awakeMs).toBe(10_000);
 		expect(r.gap).toBe(true);
+	});
+
+	it("ignores a sample not newer than the last one", () => {
+		const t = createRunTracker("run-1");
+		t.push({ kind: "sample", ts: 100_000 });
+		const r = t.push({ kind: "sample", ts: 50_000 });
+		expect(r.gap).toBe(false);
+		expect(t.lastSampleTs()).toBe(100_000);
+		expect(t.push({ kind: "sample", ts: 130_000 }).gap).toBe(false);
 	});
 
 	it("tracks run-end", () => {
