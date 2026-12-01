@@ -190,6 +190,9 @@ function AppContent() {
 	} = usePaneResizers({});
 	const [reviewOpen, setReviewOpen] = useState(false);
 	const [insightsOpen, setInsightsOpen] = useState(false);
+	// Bumped on every badge -> overlay route; keys the overlay so a request
+	// while it is already open remounts it on the memory view.
+	const [insightsViewRequest, setInsightsViewRequest] = useState(0);
 	const [insightsInitialView, setInsightsInitialView] = useState<
 		"memory" | undefined
 	>(undefined);
@@ -303,6 +306,7 @@ function AppContent() {
 				const result = await window.ai14all?.insights?.openMemory();
 				if (result?.target === "overlay") {
 					setInsightsInitialView("memory");
+					setInsightsViewRequest((n) => n + 1);
 					setInsightsOpen(true);
 				}
 			} catch {
@@ -336,8 +340,11 @@ function AppContent() {
 						),
 					)
 				: {},
+		// Active workspace updates change `workspaceState`; inactive ones live in a
+		// shadow ref and surface via `appWorkspaces` identity (switch/register), so
+		// their labels refresh on those changes or a new view request.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[insightsOpen, appWorkspaces, workspaceState],
+		[insightsOpen, insightsViewRequest, appWorkspaces, workspaceState],
 	);
 
 	const samanthaSliceBuilder = useRef(createSamanthaSliceBuilder());
@@ -2759,6 +2766,7 @@ function AppContent() {
 							)}
 							{insightsOpen && (
 								<InsightsOverlay
+									key={insightsViewRequest}
 									mainColRef={mainColRef}
 									workspaces={workspaceIndex}
 									initialView={insightsInitialView}

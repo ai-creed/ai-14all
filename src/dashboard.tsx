@@ -18,11 +18,17 @@ import "./styles/index.css";
 
 // Subscribed at module top level so a view pushed on did-finish-load (before
 // React mounts) is buffered instead of dropped; DashboardRoot seeds from it.
-let bufferedView: "memory" | undefined;
-const viewListeners = new Set<(view: "memory") => void>();
+interface ViewRequest {
+	view: "memory" | undefined;
+	seq: number;
+}
+let bufferedRequest: ViewRequest = { view: undefined, seq: 0 };
+const viewListeners = new Set<(request: ViewRequest) => void>();
 window.ai14all?.insights?.onShowView((view) => {
-	bufferedView = view;
-	for (const listener of viewListeners) listener(view);
+	// seq increments on every event so a repeat request for the same view
+	// still remounts the dashboard (key={seq}).
+	bufferedRequest = { view, seq: bufferedRequest.seq + 1 };
+	for (const listener of viewListeners) listener(bufferedRequest);
 });
 
 function DashboardRoot() {
@@ -35,7 +41,7 @@ function DashboardRoot() {
 	const [processSessions, setProcessSessions] = useState<
 		Array<{ id: string; label: string }>
 	>([]);
-	const [view, setView] = useState<"memory" | undefined>(bufferedView);
+	const [request, setRequest] = useState<ViewRequest>(bufferedRequest);
 	useEffect(() => {
 		void loadWorkspaceIndex().then(setWorkspaces);
 		// Plan decision 8: this window has no live state, so labels come from
@@ -52,10 +58,10 @@ function DashboardRoot() {
 			.catch(() => {});
 	}, []);
 	useEffect(() => {
-		viewListeners.add(setView);
-		setView(bufferedView);
+		viewListeners.add(setRequest);
+		setRequest(bufferedRequest); // catches an event between first render and effect
 		return () => {
-			viewListeners.delete(setView);
+			viewListeners.delete(setRequest);
 		};
 	}, []);
 	const processLabels = useMemo(
@@ -69,8 +75,9 @@ function DashboardRoot() {
 	);
 	return (
 		<InsightsDashboard
+			key={request.seq}
 			host="window"
-			initialView={view}
+			initialView={request.view}
 			processLabels={processLabels}
 			workspaces={workspaces} // AC5: the detached host seeds the SAME registry rows as the overlay
 			onReattach={() => void window.ai14all.insights.reattach()}
