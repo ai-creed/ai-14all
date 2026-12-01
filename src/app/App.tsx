@@ -2016,6 +2016,7 @@ function AppContent() {
 		appWorkspaces,
 		dispatchAppWorkspaces,
 		stopSession,
+		removeSession,
 	});
 
 	// Accumulates the displayed sidebar attention for every worktree during the

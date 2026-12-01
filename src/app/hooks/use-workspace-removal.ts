@@ -9,6 +9,7 @@ type Options = {
 	appWorkspaces: AppWorkspacesState;
 	dispatchAppWorkspaces: (action: AppWorkspacesAction) => void;
 	stopSession: (terminalSessionId: string) => Promise<void>;
+	removeSession: (terminalSessionId: string) => void;
 };
 
 /**
@@ -20,7 +21,8 @@ type Options = {
 export function useWorkspaceRemoval(options: Options): {
 	handleRemoveWorkspace: (workspaceId: string) => Promise<void>;
 } {
-	const { appWorkspaces, dispatchAppWorkspaces, stopSession } = options;
+	const { appWorkspaces, dispatchAppWorkspaces, stopSession, removeSession } =
+		options;
 
 	const handleRemoveWorkspace = useCallback(
 		async (workspaceId: string) => {
@@ -48,12 +50,15 @@ export function useWorkspaceRemoval(options: Options): {
 			// notice a removed workspace's catalog entries — publish the removes
 			// here, for every process this workspace ever tracked, before the
 			// workspace itself disappears from state.
+			// Exited sessions keep their terminal-registry entry until removal, so
+			// release every session this workspace owns, not only the live ones.
 			for (const p of Object.values(ws.workspaceState.processSessionsById)) {
+				if (p.terminalSessionId) removeSession(p.terminalSessionId);
 				void agentPtys.remove(p.worktreeId, p.id).catch(() => {});
 			}
 			dispatchAppWorkspaces({ type: "workspace/remove", workspaceId });
 		},
-		[appWorkspaces, dispatchAppWorkspaces, stopSession],
+		[appWorkspaces, dispatchAppWorkspaces, stopSession, removeSession],
 	);
 
 	return { handleRemoveWorkspace };
