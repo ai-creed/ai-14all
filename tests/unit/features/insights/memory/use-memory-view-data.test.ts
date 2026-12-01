@@ -80,6 +80,27 @@ describe("useMemoryViewData", () => {
 		expect(result.current.findings).toEqual([finding]);
 	});
 
+	it("requests only the newest 48 typical hours of a long run", async () => {
+		memory.runs.mockResolvedValue({
+			ok: true,
+			data: [{ ...run("r2", "open"), awakeMs: 60 * 3_600_000 }],
+		});
+		// The IPC refuses more than 48 hours.
+		memory.typical.mockImplementation(async (_id: string, hours: number[]) =>
+			hours.length > 48
+				? { ok: false, reason: "bad-request" }
+				: {
+						ok: true,
+						data: hours.map((hour) => ({ hour, p25: 1, p75: 2, runs: 3 })),
+					},
+		);
+		const { result } = renderHook(() => useMemoryViewData());
+		await waitFor(() => expect(result.current.status).toBe("live"));
+		const hours = Array.from({ length: 48 }, (_, i) => 13 + i);
+		expect(memory.typical).toHaveBeenCalledWith("r2", hours);
+		expect(result.current.typical.map((b) => b?.hour)).toEqual(hours);
+	});
+
 	it("off still loads runs and findings; ack resolves false without IPC", async () => {
 		memory.getStatus.mockResolvedValue({ captureOn: false, status: null });
 		const { result } = renderHook(() => useMemoryViewData());

@@ -13,6 +13,7 @@ export type MemoryViewStatus = "loading" | "live" | "empty" | "off" | "error";
 
 const REFRESH_MS = 30_000;
 const HOUR_MS = 3_600_000;
+const MAX_TYPICAL_HOURS = 48;
 
 interface Loaded {
 	status: Exclude<MemoryViewStatus, "off"> | "ready";
@@ -91,9 +92,12 @@ export function useMemoryViewData(): MemoryViewData {
 					return;
 				}
 				const run = runs.find((r) => r.appRunId === runId);
+				// The IPC caps a typical request at 48 hours: ask for the newest ones.
+				const lastHour = Math.ceil((run?.awakeMs ?? 0) / HOUR_MS);
+				const firstHour = Math.max(0, lastHour - (MAX_TYPICAL_HOURS - 1));
 				const hours = Array.from(
-					{ length: Math.ceil((run?.awakeMs ?? 0) / HOUR_MS) + 1 },
-					(_, i) => i,
+					{ length: lastHour - firstHour + 1 },
+					(_, i) => firstHour + i,
 				);
 				const [series, findings, typical] = await Promise.all([
 					memory.series(runId, range),
