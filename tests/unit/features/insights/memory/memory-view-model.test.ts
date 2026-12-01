@@ -1,0 +1,195 @@
+import { describe, expect, it } from "vitest";
+import {
+	buildMemoryTiles,
+	buildTerminalTable,
+	formatBytes,
+} from "../../../../../src/features/insights/memory/logic/memory-view-model.js";
+import type {
+	InsightsMemoryFinding,
+	InsightsMemoryPoint,
+	InsightsMemoryTerminalRow,
+} from "../../../../../shared/contracts/commands.js";
+
+const MB = 1024 * 1024;
+
+function point(
+	ts: number,
+	total: number,
+	terminalsEst: number,
+	notAttributed: number,
+): InsightsMemoryPoint {
+	return {
+		ts,
+		total,
+		terminalsEst,
+		notAttributed,
+		series: {} as InsightsMemoryPoint["series"],
+		rendererStale: false,
+		aggregated: false,
+	};
+}
+
+function finding(
+	severity: InsightsMemoryFinding["severity"],
+	state: InsightsMemoryFinding["state"] = "open",
+): InsightsMemoryFinding {
+	return {
+		findingId: `f-${severity}-${state}`,
+		appRunId: "r1",
+		rule: "heap-trend",
+		process: null,
+		subject: null,
+		severity,
+		state,
+		firstSeen: 0,
+		lastSeen: 0,
+		acknowledgedAt: null,
+		evidence: {},
+	};
+}
+
+function row(
+	over: Partial<InsightsMemoryTerminalRow>,
+): InsightsMemoryTerminalRow {
+	return {
+		sessionId: "s1",
+		side: "renderer",
+		processSessionId: "p1",
+		workspaceId: "w1",
+		worktreeId: "t1",
+		provider: null,
+		state: "live",
+		rows: 100,
+		estLast: 10 * MB,
+		deltaRun: 0,
+		...over,
+	};
+}
+
+const workspaces = [
+	{
+		workspaceId: "w1",
+		title: "alpha",
+		repoId: null,
+		rootPath: "/a",
+		worktreeCount: 1,
+	},
+];
+
+describe("formatBytes", () => {
+	it("formats MB and GB", () => {
+		expect(formatBytes(512 * MB)).toBe("512 MB");
+		expect(formatBytes(1.5 * 1024 * MB)).toBe("1.50 GB");
+		expect(formatBytes(0)).toBe("0 MB");
+	});
+});
+
+describe("buildMemoryTiles", () => {
+	const points = [
+		point(1, 1000 * MB, 100 * MB, 900 * MB),
+		point(2, 1600 * MB, 300 * MB, 1300 * MB),
+	];
+
+	it("derives now, share, growth and findings", () => {
+		const tiles = buildMemoryTiles(
+			points,
+			[
+				finding("critical"),
+				finding("warning"),
+				finding("warning"),
+				finding("notice"),
+				finding("warning", "resolved"),
+			],
+			[null, { hour: 1, p25: 1, p75: 2, runs: 4 }],
+		);
+		expect(tiles.nowBytes).toBe(1600 * MB);
+		expect(tiles.typical).toEqual({ p25: 1, p75: 2 });
+		expect(tiles.terminals).toEqual({
+			bytes: 300 * MB,
+			count: 0,
+			share: 300 / 1600,
+		});
+		expect(tiles.growth).toEqual({
+			terminals: 200 * MB,
+			notAttributed: 400 * MB,
+		});
+		expect(tiles.findings).toEqual({ critical: 1, warning: 2, notice: 1 });
+	});
+
+	it("handles no points and no typical", () => {
+		const tiles = buildMemoryTiles([], [], []);
+		expect(tiles.nowBytes).toBe(0);
+		expect(tiles.typical).toBeNull();
+		expect(tiles.terminals.share).toBe(0);
+		expect(tiles.growth).toEqual({ terminals: 0, notAttributed: 0 });
+	});
+});
+
+describe("buildTerminalTable", () => {
+	it("merges renderer and main into one row per session", () => {
+		const table = buildTerminalTable(
+			[
+				row({ side: "renderer", estLast: 10 * MB, rows: 100, deltaRun: MB }),
+				row({ side: "main", estLast: 8 * MB, rows: 100, deltaRun: MB }),
+			],
+			{},
+			workspaces,
+			50 * MB,
+		);
+		const terminals = table.filter((r) => r.key === "s1");
+		expect(terminals).toHaveLength(1);
+		expect(terminals[0]).toMatchObject({
+			rendererEst: 10 * MB,
+			mainEst: 8 * MB,
+			total: 18 * MB,
+			workspace: "alpha",
+			share: 1,
+			deltaRun: 2 * MB,
+		});
+	});
+
+	it("falls back label to provider then shell, kind to provider ?? shell", () => {
+		const table = buildTerminalTable(
+			[
+				row({ sessionId: "a", processSessionId: "pa", provider: "claude" }),
+				row({ sessionId: "b", processSessionId: "pb", provider: "codex" }),
+				row({ sessionId: "c", processSessionId: null, workspaceId: null }),
+			],
+			{ pa: "my agent" },
+			workspaces,
+			0,
+		);
+		const by = (k: string) => table.find((r) => r.key === k);
+		expect(by("a")).toMatchObject({ label: "my agent", kind: "claude" });
+		expect(by("b")).toMatchObject({ label: "codex", kind: "codex" });
+		expect(by("c")).toMatchObject({
+			label: "shell",
+			kind: "shell",
+			workspace: "—",
+		});
+	});
+
+	it("appends not attributed and all terminals rows", () => {
+		const table = buildTerminalTable(
+			[
+				row({ sessionId: "a", side: "renderer", estLast: 10 * MB, rows: 5 }),
+				row({ sessionId: "b", side: "renderer", estLast: 30 * MB, rows: 7 }),
+				row({ sessionId: "b", side: "main", estLast: 20 * MB, rows: 7 }),
+			],
+			{},
+			workspaces,
+			99 * MB,
+		);
+		const na = table[table.length - 2];
+		const all = table[table.length - 1];
+		expect(na).toMatchObject({ key: "not-attributed", total: 99 * MB });
+		expect(all).toMatchObject({
+			key: "all-terminals",
+			rows: 12,
+			rendererEst: 40 * MB,
+			mainEst: 20 * MB,
+			total: 60 * MB,
+		});
+		expect(table.find((r) => r.key === "b")?.share).toBeCloseTo(50 / 60);
+	});
+});

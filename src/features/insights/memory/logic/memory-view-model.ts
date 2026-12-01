@@ -1,0 +1,155 @@
+import type {
+	InsightsMemoryFinding,
+	InsightsMemoryPoint,
+	InsightsMemoryTerminalRow,
+} from "../../../../../shared/contracts/commands.js";
+import type { WorkspaceIndex } from "../../workspaceRows.js";
+
+const MB = 1024 * 1024;
+const GB = 1024 * MB;
+
+/** "512 MB" / "1.50 GB" — mirrors the approved prototype's fmtMB. */
+export function formatBytes(bytes: number): string {
+	return bytes >= GB
+		? (bytes / GB).toFixed(2) + " GB"
+		: Math.round(bytes / MB) + " MB";
+}
+
+export type MemoryTypicalEntry = {
+	hour: number;
+	p25: number;
+	p75: number;
+	runs: number;
+} | null;
+
+export interface MemoryTiles {
+	nowBytes: number;
+	typical: { p25: number; p75: number } | null;
+	terminals: { bytes: number; count: number; share: number };
+	growth: { terminals: number; notAttributed: number };
+	findings: { critical: number; warning: number; notice: number };
+}
+
+/**
+ * `typical` is the per-hour list the data hook fetches (hours 0..current);
+ * the last non-null entry is the band for the current uptime. `terminalCount`
+ * is the number of terminals held, from the terminal table.
+ */
+export function buildMemoryTiles(
+	points: InsightsMemoryPoint[],
+	findings: InsightsMemoryFinding[],
+	typical: MemoryTypicalEntry[],
+	terminalCount = 0,
+): MemoryTiles {
+	const first = points[0];
+	const last = points[points.length - 1];
+	const band = [...typical].reverse().find((entry) => entry !== null) ?? null;
+	const open = findings.filter((f) => f.state === "open");
+	return {
+		nowBytes: last?.total ?? 0,
+		typical: band ? { p25: band.p25, p75: band.p75 } : null,
+		terminals: {
+			bytes: last?.terminalsEst ?? 0,
+			count: terminalCount,
+			share: last && last.total > 0 ? last.terminalsEst / last.total : 0,
+		},
+		growth: {
+			terminals: first && last ? last.terminalsEst - first.terminalsEst : 0,
+			notAttributed:
+				first && last ? last.notAttributed - first.notAttributed : 0,
+		},
+		findings: {
+			critical: open.filter((f) => f.severity === "critical").length,
+			warning: open.filter((f) => f.severity === "warning").length,
+			notice: open.filter((f) => f.severity === "notice").length,
+		},
+	};
+}
+
+export interface TerminalTableRow {
+	key: string;
+	label: string;
+	kind: string;
+	workspace: string;
+	state: InsightsMemoryTerminalRow["state"] | null;
+	rows: number;
+	rendererEst: number | null;
+	mainEst: number | null;
+	total: number;
+	share: number | null;
+	deltaRun: number;
+}
+
+const STATE_RANK = { orphan: 2, live: 1, exited: 0 } as const;
+
+export function buildTerminalTable(
+	rows: InsightsMemoryTerminalRow[],
+	labels: Record<string, string>,
+	workspaces: WorkspaceIndex,
+	notAttributed: number,
+): TerminalTableRow[] {
+	const titles = new Map(workspaces.map((w) => [w.workspaceId, w.title]));
+	const merged = new Map<string, TerminalTableRow>();
+	for (const r of rows) {
+		let row = merged.get(r.sessionId);
+		if (!row) {
+			const kind = r.provider ?? "shell";
+			row = {
+				key: r.sessionId,
+				label: (r.processSessionId && labels[r.processSessionId]) || kind,
+				kind,
+				workspace: (r.workspaceId && titles.get(r.workspaceId)) || "—",
+				state: r.state,
+				rows: 0,
+				rendererEst: null,
+				mainEst: null,
+				total: 0,
+				share: 0,
+				deltaRun: 0,
+			};
+			merged.set(r.sessionId, row);
+		}
+		if (r.side === "renderer") row.rendererEst = r.estLast;
+		else row.mainEst = r.estLast;
+		row.total += r.estLast;
+		row.rows = Math.max(row.rows, r.rows);
+		row.deltaRun += r.deltaRun;
+		if (row.state && STATE_RANK[r.state] > STATE_RANK[row.state]) {
+			row.state = r.state;
+		}
+	}
+	const terminals = [...merged.values()];
+	const sum = (pick: (t: TerminalTableRow) => number | null) =>
+		terminals.reduce((acc, t) => acc + (pick(t) ?? 0), 0);
+	const total = sum((t) => t.total);
+	for (const t of terminals) t.share = total > 0 ? t.total / total : 0;
+	return [
+		...terminals,
+		{
+			key: "not-attributed",
+			label: "not attributed",
+			kind: "shell",
+			workspace: "—",
+			state: null,
+			rows: 0,
+			rendererEst: null,
+			mainEst: null,
+			total: notAttributed,
+			share: null,
+			deltaRun: 0,
+		},
+		{
+			key: "all-terminals",
+			label: "all terminals",
+			kind: "shell",
+			workspace: "—",
+			state: null,
+			rows: sum((t) => t.rows),
+			rendererEst: sum((t) => t.rendererEst),
+			mainEst: sum((t) => t.mainEst),
+			total,
+			share: null,
+			deltaRun: sum((t) => t.deltaRun),
+		},
+	];
+}
