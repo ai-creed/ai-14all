@@ -4,6 +4,7 @@ import {
 	MemorySampler,
 	type MemorySamplerDeps,
 	compositeCollector,
+	samplerMonitorDetail,
 } from "../../../electron/main/services/memory-sampler.js";
 import type { OutboxEvent } from "../../../services/insights/outbox.js";
 import type { AppMemory } from "../../../services/insights/memory/memory-payloads.js";
@@ -332,5 +333,22 @@ describe("compositeCollector", () => {
 		c.start();
 		expect(calls).toEqual(["a", "b"]);
 		expect(c.stop()).toEqual([span]);
+	});
+});
+
+describe("samplerMonitorDetail", () => {
+	it("maps a slow tick and a sampler error to sampler monitor details", () => {
+		expect(samplerMonitorDetail({ event: "slow-tick", ms: 25 })).toEqual({
+			source: "sampler",
+			message: "slow tick 25 ms",
+			ms: 25,
+		});
+		expect(
+			samplerMonitorDetail({ event: "sampler-error", message: "boom" }),
+		).toEqual({ source: "sampler", message: "boom" });
+		expect(samplerMonitorDetail({ event: "sampler-error" })).toEqual({
+			source: "sampler",
+			message: "sampler-error",
+		});
 	});
 });

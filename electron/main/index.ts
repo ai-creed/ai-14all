@@ -45,6 +45,7 @@ import { applyInsightsConsent } from "./insights-ipc.js";
 import {
 	MemorySampler,
 	compositeCollector,
+	samplerMonitorDetail,
 } from "./services/memory-sampler.js";
 import type { KnownWorktree } from "../../shared/models/usage.js";
 import { ReviewCommentStore } from "../../services/review/review-comment-store.js";
@@ -1014,8 +1015,8 @@ app.whenReady().then(async () => {
 		}),
 		insightsWindowOpen: () => insightsWindows.isOpen(),
 		powerMonitor,
-		// Becomes insightsHost.reportMemoryMonitor in Task 32.
-		onMonitor: () => {},
+		onMonitor: (detail) =>
+			insightsHost.reportMemoryMonitor(samplerMonitorDetail(detail)),
 	});
 	const memorySamplerRef = memorySampler;
 	insightsHost.setCollector(

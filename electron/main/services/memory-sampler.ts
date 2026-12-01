@@ -22,6 +22,7 @@ import type {
 } from "../../../shared/models/memory-report.js";
 import type { ObservationInput } from "../../../services/insights/store/observations.js";
 import type { OutboxEvent } from "../../../services/insights/outbox.js";
+import type { MemoryMonitorDetail } from "../../../services/insights/worker-protocol.js";
 import type { InsightsCollector } from "./insights-host.js";
 
 export const MEMORY_SAMPLE_INTERVAL_MS = 30_000;
@@ -34,6 +35,17 @@ export interface MemorySamplerMonitorDetail {
 	event: "slow-tick" | "sampler-error";
 	ms?: number;
 	message?: string;
+}
+
+/** The warning-log `monitor` detail for a sampler health event. */
+export function samplerMonitorDetail(
+	detail: MemorySamplerMonitorDetail,
+): MemoryMonitorDetail {
+	if (detail.event === "slow-tick") {
+		const ms = Math.round(detail.ms ?? 0);
+		return { source: "sampler", message: `slow tick ${ms} ms`, ms };
+	}
+	return { source: "sampler", message: detail.message ?? detail.event };
 }
 
 export interface MemorySamplerDeps {
