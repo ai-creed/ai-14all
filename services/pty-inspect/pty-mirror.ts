@@ -80,6 +80,10 @@ export class PtyMirror {
 	get buffer() {
 		return this.term.buffer.active;
 	}
+	get rowsHeld(): number {
+		const { normal, alternate } = this.term.buffer;
+		return normal.length + (this.altScreenActive ? alternate.length : 0);
+	}
 
 	onEpochBump(cb: () => void): () => void {
 		this.epochBumpListeners.push(cb);
