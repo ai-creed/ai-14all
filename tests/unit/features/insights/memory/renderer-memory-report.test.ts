@@ -88,7 +88,7 @@ describe("renderer memory report", () => {
 				sessionId: "ta",
 				processSessionId: "pa",
 				workspaceId: "A",
-				worktreeId: "wt-A",
+				worktreeId: null,
 				provider: "claude",
 				removed: false,
 			}),
@@ -147,6 +147,38 @@ describe("renderer memory report", () => {
 		expect(report.expected).toEqual([
 			{ terminalSessionId: "tn", processSessionId: "pn" },
 		]);
+	});
+
+	it("never sends path-derived ids", () => {
+		const pathy = session("pp", "workspace:/Users/x/repo", "tp", {
+			worktreeId: "/Users/x/repo/.worktrees/feat",
+		});
+		const safe = session("ps", "workspace:3f9a2c1b", "ts", {
+			worktreeId: "/Users/x/repo/.worktrees/other",
+		});
+		const report = buildRendererMemoryReport(
+			[stat("tp"), stat("ts")],
+			[pathy, safe],
+			notReleased,
+		);
+		expect(report.entries?.[0]).toMatchObject({
+			workspaceId: null,
+			worktreeId: null,
+		});
+		expect(report.entries?.[1]).toMatchObject({
+			workspaceId: "workspace:3f9a2c1b",
+			worktreeId: null,
+		});
+		const strings: string[] = [];
+		const walk = (v: unknown): void => {
+			if (typeof v === "string") strings.push(v);
+			else if (v && typeof v === "object") Object.values(v).forEach(walk);
+		};
+		walk(report);
+		for (const value of strings) {
+			expect(value).not.toMatch(/^[/~]|^[A-Za-z]:\\|^\\\\/);
+			expect(value).not.toContain("/");
+		}
 	});
 
 	it("never serialises label or command, and indexes labels separately", () => {

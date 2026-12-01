@@ -16,6 +16,16 @@ export function collectLiveProcessSessions(
 	return out;
 }
 
+/**
+ * Worktree ids are absolute paths and some workspace ids embed the root path
+ * (`workspace:/...`). Ids that embed paths are never sent: worktreeId is always
+ * null and workspaceId is kept only when it contains no path separator.
+ */
+function safeWorkspaceId(id: string | undefined): string | null {
+	if (id === undefined || id.includes("/") || id.includes("\\")) return null;
+	return id;
+}
+
 /** Ids and provider only; label and command never enter the report. */
 export function buildRendererMemoryReport(
 	stats: ReturnType<TerminalRegistry["stats"]>,
@@ -33,8 +43,8 @@ export function buildRendererMemoryReport(
 		return {
 			...stat,
 			processSessionId: owner?.id ?? null,
-			workspaceId: owner?.workspaceId ?? null,
-			worktreeId: owner?.worktreeId ?? null,
+			workspaceId: safeWorkspaceId(owner?.workspaceId),
+			worktreeId: null,
 			provider: owner?.provider ?? null,
 			removed: owner === undefined,
 		};
