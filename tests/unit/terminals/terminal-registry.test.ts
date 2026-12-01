@@ -1145,6 +1145,43 @@ describe("terminal registry: watch", () => {
 		expect(w.registry.getWatch(ID).chip).toBeNull();
 	});
 
+	it("a seed settling after release-while-attached recreates no watch state", async () => {
+		const w = setupWatch();
+		w.registry.attach(ID, newContainer());
+		w.registry.write(ID, "X");
+		const listener = vi.fn();
+		w.registry.subscribeWatch(ID, listener);
+		w.registry.release(ID);
+		listener.mockClear();
+		await w.settleSeed(owned());
+		expect(listener).not.toHaveBeenCalled();
+		expect(w.registry.getWatch(ID)).toEqual({ chip: null, pleat: null });
+		expect(w.registry.readPleatBytes(ID)).toBe("");
+	});
+
+	it("a null seed settling after release-while-attached writes no queued output", async () => {
+		const w = setupWatch();
+		w.registry.attach(ID, newContainer());
+		w.registry.write(ID, "X");
+		w.registry.release(ID);
+		await w.settleSeed(null);
+		await w.registry.flush(ID);
+		expect(writtenData(w.writeSpies[0]!)).not.toContain("X");
+	});
+
+	it("a double unsubscribe does not drop a newer subscriber", () => {
+		const w = setupWatch();
+		const first = vi.fn();
+		const unsubscribeFirst = w.registry.subscribeWatch(ID, first);
+		unsubscribeFirst();
+		const second = vi.fn();
+		w.registry.subscribeWatch(ID, second);
+		unsubscribeFirst();
+		w.emit(owned());
+		expect(second).toHaveBeenCalled();
+		expect(first).not.toHaveBeenCalled();
+	});
+
 	it("a seed that rejects resolves as not owned", async () => {
 		const w = setupWatch();
 		w.client.getWatchState.mockImplementationOnce(() =>

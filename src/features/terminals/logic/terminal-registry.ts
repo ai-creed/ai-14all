@@ -256,8 +256,9 @@ export function createTerminalRegistry(
 
 	const requestWatchSeed = (entry: TerminalEntry) => {
 		const onSeed = (seed: TerminalWatchStateEvent | null) => {
-			// A seed settling after a live event resolved the entry is stale.
+			// A seed settling after a live event resolved the entry, or after release, is stale.
 			if (entry.disposed || entry.watchResolved) return;
+			if (released.has(entry.sessionId)) return;
 			resolveWatch(entry, resolveBaseline({ kind: "seed", seed }, now()));
 		};
 		deps.client.getWatchState(entry.sessionId).then(onSeed, () => onSeed(null));
@@ -516,7 +517,12 @@ export function createTerminalRegistry(
 			listeners.add(listener);
 			return () => {
 				listeners.delete(listener);
-				if (listeners.size === 0) watchListeners.delete(sessionId);
+				if (
+					listeners.size === 0 &&
+					watchListeners.get(sessionId) === listeners
+				) {
+					watchListeners.delete(sessionId);
+				}
 			};
 		},
 
