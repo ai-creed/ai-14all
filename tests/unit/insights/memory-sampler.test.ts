@@ -8,8 +8,7 @@ import {
 import type { OutboxEvent } from "../../../services/insights/outbox.js";
 import type { AppMemory } from "../../../services/insights/memory/memory-payloads.js";
 
-const MAIN = {
-	privateBytes: 1,
+const HEAP = {
 	heapUsed: 2,
 	heapTotal: 3,
 	external: 4,
@@ -36,7 +35,8 @@ function setup(
 		appRunId: "run1",
 		produce: (e) => events.push(e),
 		getAppMetrics: () => [],
-		getMainMemory: () => MAIN,
+		readMainPrivateBytes: async () => 1,
+		getMainHeap: () => HEAP,
 		mirrorSources: () => ({
 			service: [],
 			catalog: [],
@@ -58,6 +58,7 @@ function setup(
 	};
 }
 
+const settle = () => vi.advanceTimersByTimeAsync(0);
 const payload = (e: OutboxEvent) => e.observation.payload as AppMemory;
 
 describe("MemorySampler", () => {
@@ -70,10 +71,11 @@ describe("MemorySampler", () => {
 		vi.useRealTimers();
 	});
 
-	it("produces one app.memory per 30 s after start()", () => {
+	it("produces one app.memory per 30 s after start()", async () => {
 		const { sampler, events } = setup();
 		expect(sampler.isCapturing()).toBe(false);
 		sampler.start();
+		await settle();
 		expect(sampler.isCapturing()).toBe(true);
 		expect(events).toHaveLength(0);
 		vi.advanceTimersByTime(30_000);
@@ -131,6 +133,86 @@ describe("MemorySampler", () => {
 		});
 	});
 
+	describe("main private bytes", () => {
+		it("produces no sample before the first read resolves", async () => {
+			let resolve!: (n: number) => void;
+			const { sampler, events } = setup({
+				readMainPrivateBytes: () => new Promise((r) => (resolve = r)),
+			});
+			sampler.start();
+			sampler.sampleNow();
+			expect(events).toHaveLength(0);
+			resolve(5);
+			await settle();
+			sampler.sampleNow();
+			expect(events).toHaveLength(1);
+		});
+
+		it("uses the resolved value", async () => {
+			const { sampler, events } = setup({
+				readMainPrivateBytes: async () => 4096,
+			});
+			sampler.start();
+			await settle();
+			sampler.sampleNow();
+			expect(payload(events[0]).main.privateBytes).toBe(4096);
+			expect(payload(events[0]).main.heapUsed).toBe(HEAP.heapUsed);
+		});
+
+		it("reports a rejected read and never emits a stale value", async () => {
+			let calls = 0;
+			const { sampler, events, onMonitor } = setup({
+				readMainPrivateBytes: async () => {
+					calls++;
+					if (calls > 1) throw new Error("denied");
+					return 7;
+				},
+			});
+			sampler.start();
+			await settle();
+			sampler.sampleNow();
+			expect(events).toHaveLength(1);
+			await settle();
+			expect(onMonitor).toHaveBeenCalledWith({
+				event: "sampler-error",
+				message: "denied",
+			});
+		});
+
+		it("never emits 0 when the first read rejects", async () => {
+			const { sampler, events, onMonitor } = setup({
+				readMainPrivateBytes: async () => {
+					throw new Error("nope");
+				},
+			});
+			sampler.start();
+			await settle();
+			sampler.sampleNow();
+			expect(events).toHaveLength(0);
+			expect(onMonitor).toHaveBeenCalledWith({
+				event: "sampler-error",
+				message: "nope",
+			});
+		});
+
+		it("stop() clears the value and no read happens while stopped", async () => {
+			const read = vi.fn(async () => 9);
+			const { sampler, events } = setup({ readMainPrivateBytes: read });
+			expect(read).not.toHaveBeenCalled();
+			sampler.start();
+			await settle();
+			sampler.stop();
+			read.mockClear();
+			sampler.sampleNow();
+			await vi.advanceTimersByTimeAsync(120_000);
+			expect(read).not.toHaveBeenCalled();
+			read.mockImplementation(() => new Promise<number>(() => {}));
+			sampler.start();
+			sampler.sampleNow();
+			expect(events).toHaveLength(0);
+		});
+	});
+
 	it("runEnd() emits app.memory.run-end only while started", () => {
 		const { sampler, events } = setup();
 		sampler.runEnd();
@@ -142,13 +224,14 @@ describe("MemorySampler", () => {
 		]);
 	});
 
-	it("reports sampler-error and produces nothing when a getter throws", () => {
+	it("reports sampler-error and produces nothing when a getter throws", async () => {
 		const { sampler, events, onMonitor } = setup({
 			getAppMetrics: () => {
 				throw new Error("boom");
 			},
 		});
 		sampler.start();
+		await settle();
 		expect(() => vi.advanceTimersByTime(30_000)).not.toThrow();
 		expect(events).toHaveLength(0);
 		expect(onMonitor).toHaveBeenCalledWith({
@@ -157,31 +240,34 @@ describe("MemorySampler", () => {
 		});
 	});
 
-	it("reports slow-tick when a tick exceeds 20 ms", () => {
+	it("reports slow-tick when a tick exceeds 20 ms", async () => {
 		const { sampler, events, onMonitor } = setup();
 		vi.spyOn(performance, "now")
 			.mockReturnValueOnce(100)
 			.mockReturnValueOnce(125);
 		sampler.start();
+		await settle();
 		sampler.sampleNow();
 		expect(events).toHaveLength(1);
 		expect(onMonitor).toHaveBeenCalledWith({ event: "slow-tick", ms: 25 });
 	});
 
-	it("does not report slow-tick for a fast tick", () => {
+	it("does not report slow-tick for a fast tick", async () => {
 		const { sampler, onMonitor } = setup();
 		vi.spyOn(performance, "now")
 			.mockReturnValueOnce(100)
 			.mockReturnValueOnce(105);
 		sampler.start();
+		await settle();
 		sampler.sampleNow();
 		expect(onMonitor).not.toHaveBeenCalled();
 	});
 
-	it("includes held renderer parts in the sample", () => {
+	it("includes held renderer parts in the sample", async () => {
 		const { sampler, events, setWindowOpen } = setup();
 		setWindowOpen(true);
 		sampler.start();
+		await settle();
 		sampler.acceptRendererPart("main-window", {
 			metrics: METRICS,
 			report: REPORT,
@@ -198,10 +284,11 @@ describe("MemorySampler", () => {
 		expect(p.insightsWindowOpen).toBe(true);
 	});
 
-	it("drops a stale insights-window part when the window is closed", () => {
+	it("drops a stale insights-window part when the window is closed", async () => {
 		const { sampler, events, setWindowOpen } = setup();
 		setWindowOpen(true);
 		sampler.start();
+		await settle();
 		sampler.acceptRendererPart("insights-window", {
 			metrics: METRICS,
 			report: REPORT,
@@ -215,9 +302,10 @@ describe("MemorySampler", () => {
 		expect(payload(events[1]).insightsWindow).toBeNull();
 	});
 
-	it("ignores acceptRendererPart after stop() and clears held parts", () => {
+	it("ignores acceptRendererPart after stop() and clears held parts", async () => {
 		const { sampler, events } = setup();
 		sampler.start();
+		await settle();
 		sampler.acceptRendererPart("main-window", {
 			metrics: METRICS,
 			report: REPORT,
@@ -228,6 +316,7 @@ describe("MemorySampler", () => {
 			report: REPORT,
 		});
 		sampler.start();
+		await settle();
 		sampler.sampleNow();
 		expect(payload(events[0]).mainWindow).toBeNull();
 	});

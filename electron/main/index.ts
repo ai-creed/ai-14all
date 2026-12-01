@@ -980,18 +980,8 @@ app.whenReady().then(async () => {
 	// Memory sampler: needs terminalService (mirror sources), so it is built after
 	// registerIpcHandlers. The composite collector and the startup consent gate
 	// live here so the composite exists before the first enable.
-	// process.getProcessMemoryInfo() is async but the sampler's getMainMemory() is
-	// sync: each call kicks off a refresh and returns the last resolved value.
-	let mainPrivateBytes = 0;
-	const refreshMainPrivateBytes = () => {
-		void process
-			.getProcessMemoryInfo()
-			.then((info) => {
-				mainPrivateBytes = Math.round(info.private * 1024);
-			})
-			.catch(() => {});
-	};
-	refreshMainPrivateBytes();
+	// The sampler owns the async private-bytes refresh (nothing is read while
+	// capture is off).
 	memorySampler = new MemorySampler({
 		appRunId: appFocusCollector.appRunId,
 		produce: (event) => insightsHost.produce(event),
@@ -1003,11 +993,11 @@ app.whenReady().then(async () => {
 				creationTime: Math.round(m.creationTime),
 				workingSetBytes: m.memory.workingSetSize * 1024,
 			})),
-		getMainMemory: () => {
-			refreshMainPrivateBytes();
+		readMainPrivateBytes: async () =>
+			Math.round((await process.getProcessMemoryInfo()).private * 1024),
+		getMainHeap: () => {
 			const mem = process.memoryUsage();
 			return {
-				privateBytes: mainPrivateBytes,
 				heapUsed: mem.heapUsed,
 				heapTotal: mem.heapTotal,
 				external: mem.external,

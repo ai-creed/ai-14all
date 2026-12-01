@@ -42,8 +42,10 @@ export interface MemorySamplerDeps {
 	now?: () => number;
 	intervalMs?: number;
 	getAppMetrics(): ProcessMetric[];
-	/** Main private bytes resolve async: the caller caches the last value. */
-	getMainMemory(): AppMemory["main"];
+	/** Async private-bytes read (KB already converted to bytes). Owned by the sampler. */
+	readMainPrivateBytes(): Promise<number>;
+	/** Synchronous heap fields of the main process. */
+	getMainHeap(): Omit<AppMemory["main"], "privateBytes">;
 	mirrorSources(): {
 		service: MirrorEntry[];
 		catalog: MirrorEntry[];
@@ -57,6 +59,9 @@ export interface MemorySamplerDeps {
 export class MemorySampler implements InsightsCollector {
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private started = false;
+	private mainPrivateBytes: number | null = null;
+	private refreshInFlight = false;
+	private generation = 0;
 	private held: Record<RendererKind, HeldRendererPart | null> = {
 		"main-window": null,
 		"insights-window": null,
@@ -92,6 +97,29 @@ export class MemorySampler implements InsightsCollector {
 		});
 	}
 
+	/** Refreshes the cached main private bytes; a stale result after stop() is dropped. */
+	private refreshMainPrivateBytes(): void {
+		if (this.refreshInFlight) return;
+		const generation = this.generation;
+		const settle = (apply: () => void) => {
+			if (generation !== this.generation) return;
+			this.refreshInFlight = false;
+			apply();
+		};
+		this.refreshInFlight = true;
+		let read: Promise<number>;
+		try {
+			read = this.deps.readMainPrivateBytes();
+		} catch (error) {
+			settle(() => this.reportError(error));
+			return;
+		}
+		read.then(
+			(bytes) => settle(() => (this.mainPrivateBytes = bytes)),
+			(error) => settle(() => this.reportError(error)),
+		);
+	}
+
 	isCapturing(): boolean {
 		return this.started;
 	}
@@ -99,6 +127,7 @@ export class MemorySampler implements InsightsCollector {
 	start(): void {
 		if (this.started) return;
 		this.started = true;
+		this.refreshMainPrivateBytes();
 		this.deps.powerMonitor.on("suspend", this.onSuspend);
 		this.deps.powerMonitor.on("resume", this.onResume);
 		this.timer = setInterval(
@@ -111,6 +140,9 @@ export class MemorySampler implements InsightsCollector {
 	stop(): AppSpan[] {
 		if (!this.started) return [];
 		this.started = false;
+		this.generation++;
+		this.refreshInFlight = false;
+		this.mainPrivateBytes = null;
 		if (this.timer) clearInterval(this.timer);
 		this.timer = null;
 		this.deps.powerMonitor.off("suspend", this.onSuspend);
@@ -121,6 +153,11 @@ export class MemorySampler implements InsightsCollector {
 
 	sampleNow(): void {
 		if (!this.started) return;
+		// Never emit 0 or a stale value: skip until the first read has resolved.
+		if (this.mainPrivateBytes === null) {
+			this.refreshMainPrivateBytes();
+			return;
+		}
 		const t0 = performance.now();
 		try {
 			const ts = this.now();
@@ -132,7 +169,10 @@ export class MemorySampler implements InsightsCollector {
 					ts,
 					appRunId: this.deps.appRunId,
 					processes: this.deps.getAppMetrics(),
-					main: this.deps.getMainMemory(),
+					main: {
+						privateBytes: this.mainPrivateBytes,
+						...this.deps.getMainHeap(),
+					},
 					mirrors: collectMainMirrors(this.deps.mirrorSources()),
 					mainWindow: this.held["main-window"],
 					insightsWindow: insightsWindowOpen
@@ -145,6 +185,7 @@ export class MemorySampler implements InsightsCollector {
 			this.reportError(error);
 			return;
 		}
+		this.refreshMainPrivateBytes();
 		const ms = performance.now() - t0;
 		if (ms > SLOW_TICK_MS) this.deps.onMonitor({ event: "slow-tick", ms });
 	}
