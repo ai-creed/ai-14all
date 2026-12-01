@@ -603,8 +603,15 @@ describe("InsightsDashboard", () => {
 	it("memory segment selects the memory view", async () => {
 		stubApi();
 		render(<InsightsDashboard host="overlay" workspaces={[]} {...handlers} />);
+		expect(
+			await screen.findByRole("button", { name: "7d" }),
+		).toBeInTheDocument();
 		fireEvent.click(await screen.findByRole("button", { name: "memory" }));
 		expect(screen.getByTestId("memory-view")).toBeInTheDocument();
+		// the overview range selector does not apply to the memory view
+		for (const r of ["today", "7d", "30d", "all"]) {
+			expect(screen.queryByRole("button", { name: r })).not.toBeInTheDocument();
+		}
 	});
 
 	it("initialView=memory mounts on the memory view", async () => {

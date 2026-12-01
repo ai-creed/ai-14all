@@ -109,18 +109,20 @@ export function InsightsDashboard({
 							memory
 						</button>
 					</div>
-					<div className="idb-seg">
-						{RANGES.map((r) => (
-							<button
-								key={r}
-								type="button"
-								className={data.range === r ? "on" : ""}
-								onClick={() => data.setRange(r)}
-							>
-								{r}
-							</button>
-						))}
-					</div>
+					{!isMemory && (
+						<div className="idb-seg">
+							{RANGES.map((r) => (
+								<button
+									key={r}
+									type="button"
+									className={data.range === r ? "on" : ""}
+									onClick={() => data.setRange(r)}
+								>
+									{r}
+								</button>
+							))}
+						</div>
+					)}
 					<span className="spacer" />
 					{host === "overlay" && (
 						<button
