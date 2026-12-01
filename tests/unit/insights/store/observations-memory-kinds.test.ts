@@ -61,6 +61,8 @@ describe("memory observation kinds", () => {
 				},
 			],
 		});
-		expect(() => insertObservation(d, memObs(bad))).toThrow();
+		expect(() => insertObservation(d, memObs(bad))).toThrow(
+			/absolute-path-like/,
+		);
 	});
 });

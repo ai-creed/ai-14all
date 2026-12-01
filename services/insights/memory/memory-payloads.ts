@@ -216,7 +216,7 @@ export const AppMemoryWindowPayload = z
 		partial: z.boolean(),
 		main: WindowSidePayload,
 		renderer: WindowSidePayload.nullable(),
-		notAttributedMin: int(),
+		notAttributedMin: z.number().int(),
 		ruleTotalMean: z.number().nonnegative(),
 	})
 	.strict();

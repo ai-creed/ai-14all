@@ -70,7 +70,7 @@ describe("insights schema migrate", () => {
 		const db = new Database(":memory:");
 		migrate(db);
 		expect(db.pragma("user_version", { simple: true })).toBe(4);
-		// AC4: the full named-index set — v3 must never drop or rename a v1/v2 index.
+		// AC4: the full named-index set — v3 must never drop or rename a v1-v3 index.
 		expect(indexes(db)).toEqual([
 			"idx_obs_kind_occstart",
 			"idx_obs_kind_run_ts",
@@ -106,7 +106,7 @@ describe("insights schema migrate", () => {
 		expect(db.prepare("SELECT COUNT(*) c FROM observations").get()).toEqual({
 			c: 1,
 		});
-		// Idempotent at v3 (also proves a resumed/re-run migrate is safe):
+		// Idempotent at v4 (also proves a resumed/re-run migrate is safe):
 		expect(() => migrate(db)).not.toThrow();
 		expect(db.pragma("user_version", { simple: true })).toBe(4);
 	});
