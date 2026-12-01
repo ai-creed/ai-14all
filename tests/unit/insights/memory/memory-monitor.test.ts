@@ -246,22 +246,24 @@ describe("createMemoryMonitor — exactly-once application", () => {
 		rmSync(controlLogs, { recursive: true, force: true });
 	});
 
-	it("rebuilds streaks from the DB when a late sample lands in the streak range", () => {
+	it("opens when a late sample completes the orphan streak", () => {
 		const h = harness();
+		const resumed = T0 + 120_000; // > 90 s after T0: a gap resets the streak
 		feed(h, "A", T0, orphanSample());
-		feed(h, "A", T0 + 60_000, orphanSample());
-		feed(h, "A", T0 + 30_000, orphanSample());
+		feed(h, "A", resumed, orphanSample());
+		feed(h, "A", resumed + 60_000, orphanSample());
 		expect(lines().filter((l) => l.event === "open")).toHaveLength(0);
 
-		feed(h, "A", T0 + 90_000, orphanSample());
+		feed(h, "A", resumed + 30_000, orphanSample());
 		const opens = lines().filter((l) => l.event === "open");
 		expect(opens).toHaveLength(1);
-		expect(listFindings(h.db, "A")[0].firstSeen).toBe(T0);
+		expect(opens[0].ts).toBe(resumed + 60_000);
+		expect(listFindings(h.db, "A")[0].firstSeen).toBe(resumed);
 
-		for (const ts of [T0, T0 + 30_000, T0 + 60_000]) {
+		for (const ts of [resumed, resumed + 30_000, resumed + 60_000]) {
 			expect(deliver(h, sampleObs("A", ts, orphanSample()))).toBe(false);
 		}
-		feed(h, "A", T0 + 120_000, orphanSample());
+		feed(h, "A", resumed + 90_000, orphanSample());
 		expect(lines().filter((l) => l.event === "open")).toHaveLength(1);
 	});
 
@@ -269,11 +271,12 @@ describe("createMemoryMonitor — exactly-once application", () => {
 		const h = harness();
 		feed(h, "A", T0, orphanSample());
 		feed(h, "A", T0 + 120_000, orphanSample());
+		expect(lines().filter((l) => l.event === "open")).toHaveLength(0);
 		feed(h, "A", T0 + 60_000, orphanSample());
+		expect(lines().filter((l) => l.event === "open")).toHaveLength(1);
 		feed(h, "A", T0 + 150_000, orphanSample());
 
-		const opens = lines().filter((l) => l.event === "open");
-		expect(opens).toHaveLength(1);
+		expect(lines().filter((l) => l.event === "open")).toHaveLength(1);
 		expect(listFindings(h.db, "A")[0].firstSeen).toBe(T0);
 	});
 
@@ -486,14 +489,60 @@ describe("createMemoryMonitor — maintenance", () => {
 		expect(kinds.map((k) => k.kind)).not.toContain("app.memory");
 	});
 
-	it("logs monitor details and seeds a critical finding for tests", () => {
+	it("logs monitor details", () => {
 		const h = harness();
 		feed(h, "A", T0, cleanSample());
 		h.monitor.monitor({ source: "sampler", message: "slow tick", ms: 25 });
-		h.monitor.seedFindingForTest();
 
-		expect(lines().map((l) => l.event)).toEqual(["monitor", "open"]);
+		expect(lines()).toMatchObject([
+			{ event: "monitor", appRunId: "A", detail: { source: "sampler" } },
+		]);
+	});
+
+	it("keeps a seeded finding open through samples until acknowledged", () => {
+		const h = harness();
+		feed(h, "A", T0, cleanSample());
+		h.monitor.seedFindingForTest();
 		expect(h.posts.at(-1)?.level).toBe("critical");
-		expect(listFindings(h.db, "A")).toHaveLength(1);
+		for (let i = 1; i <= 3; i += 1) feed(h, "A", T0 + i * S, cleanSample());
+		const rebooted = harness({ db: h.db });
+		for (let i = 4; i <= 5; i += 1) {
+			feed(rebooted, "A", T0 + i * S, cleanSample());
+		}
+
+		const [seeded] = listFindings(h.db, "A");
+		expect(seeded.state).toBe("open");
+		expect(rebooted.posts.at(-1)).toMatchObject({
+			level: "critical",
+			unacked: { critical: 1 },
+		});
+
+		rebooted.clock.now = T0 + 10 * S;
+		rebooted.monitor.ack(seeded.findingId);
+		expect(rebooted.posts.at(-1)).toMatchObject({
+			level: null,
+			open: { critical: 1 },
+		});
+		expect(listFindings(h.db, "A")[0].acknowledgedAt).toBe(T0 + 10 * S);
+		expect(lines().map((l) => l.event)).toEqual(["open", "acknowledged"]);
+
+		deliver(
+			rebooted,
+			markerObservation("app.memory.run-end", T0 + 11 * S, "A"),
+		);
+		expect(listFindings(h.db, "A")[0].state).toBe("resolved");
+	});
+
+	it("logs a monitor line when storing a probe result fails", async () => {
+		const h = harness();
+		h.db.exec(`CREATE TRIGGER fail_fp BEFORE INSERT ON observations
+			WHEN NEW.kind = 'app.memory.footprint'
+			BEGIN SELECT RAISE(ABORT, 'forced'); END`);
+		feed(h, "A", T0, cleanSample());
+		await flush();
+
+		expect(lines()).toMatchObject([
+			{ event: "monitor", appRunId: "A", detail: { source: "footprint" } },
+		]);
 	});
 });

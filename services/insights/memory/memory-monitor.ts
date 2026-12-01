@@ -136,6 +136,8 @@ export function createMemoryMonitor(deps: {
 	let ended = new Set<string>();
 	let dirty = false;
 	let lastStatus: string | null = null;
+	/** Test-seeded findings: outside the rule engine, open until acked or run end. */
+	let seeded: Finding[] = [];
 
 	// ---- reads ----------------------------------------------------------
 
@@ -367,8 +369,27 @@ export function createMemoryMonitor(deps: {
 		postStatus();
 	}
 
+	function currentStatus(): MemoryStatus {
+		const base = engine.status();
+		const open = { ...base.open };
+		const unacked = { ...base.unacked };
+		for (const f of seeded) {
+			open[f.severity] += 1;
+			if (f.acknowledgedAt === null && f.severity !== "notice") {
+				unacked[f.severity] += 1;
+			}
+		}
+		const level =
+			unacked.critical > 0
+				? "critical"
+				: unacked.warning > 0
+					? "warning"
+					: null;
+		return { level, unacked, open };
+	}
+
 	function postStatus(): void {
-		const status = engine.status();
+		const status = currentStatus();
 		const key = JSON.stringify(status);
 		if (key === lastStatus) return;
 		lastStatus = key;
@@ -432,8 +453,17 @@ export function createMemoryMonitor(deps: {
 		return run;
 	}
 
-	/** Silent engine rebuild: open findings plus the last 60 min of stored samples, in ts order. */
-	function restoreEngine(run: RunState, skipTs: number | null = null): void {
+	/**
+	 * Engine rebuild from open findings plus the last 60 min of stored samples,
+	 * in ts order. Silent, unless `evaluateNewest`: then the newest sample is
+	 * evaluated live, so a late sample that completes a streak opens it once
+	 * (findings already open or resolved are not re-emitted).
+	 */
+	function restoreEngine(
+		run: RunState,
+		skipTs: number | null = null,
+		evaluateNewest = false,
+	): void {
 		const { tracker, gaps } = freshTracker(run.id, skipTs);
 		run.tracker = tracker;
 		const recent = new Map<number, RawSample>();
@@ -450,13 +480,27 @@ export function createMemoryMonitor(deps: {
 					tracker.awakeAt(s.ts),
 				).engineInput(),
 			);
-		engine.restore(loadOpenFindings(db, run.id), replay);
+		const open = loadOpenFindings(db, run.id);
+		seeded = open.filter((f) => f.evidence.seeded === true);
+		const owned = open.filter((f) => f.evidence.seeded !== true);
+		const newest = evaluateNewest ? replay.pop() : undefined;
+		engine.restore(owned, replay);
+		if (!newest) return;
+		const transitions = engine.onSample(newest);
+		for (const f of engine.open()) upsertFinding(db, f);
+		emit(transitions, newest.ts);
 	}
 
 	function endRun(run: RunState, ts: number): void {
 		closeInProgress(run);
 		run.ended = true;
 		ended.add(run.id);
+		for (const f of seeded.filter((x) => x.appRunId === run.id)) {
+			const finding: Finding = { ...f, state: "resolved" };
+			upsertFinding(db, finding);
+			logTransition({ event: "resolved", finding, context: EMPTY_CONTEXT }, ts);
+		}
+		seeded = seeded.filter((x) => x.appRunId !== run.id);
 		emit(engine.onRunEnd(ts), ts);
 	}
 
@@ -471,6 +515,7 @@ export function createMemoryMonitor(deps: {
 
 	function rebuild(skipTs: number | null): void {
 		current = null;
+		seeded = [];
 		engine = createRuleEngine({ appRunId: "" });
 		const runs = db
 			.prepare(
@@ -543,7 +588,7 @@ export function createMemoryMonitor(deps: {
 
 	function applyLate(run: RunState, s: RawSample): void {
 		mergeLate(run, inputs(run, s, false, run.tracker.awakeAt(s.ts)).window);
-		if (s.ts >= run.newestTs - RESTORE_MS) restoreEngine(run);
+		if (s.ts >= run.newestTs - RESTORE_MS) restoreEngine(run, null, true);
 	}
 
 	function maybeProbe(run: RunState, s: RawSample): void {
@@ -591,8 +636,11 @@ export function createMemoryMonitor(deps: {
 					});
 				}
 			})
-			.catch(() => {
-				// best-effort: the next probe retries
+			.catch((e: unknown) => {
+				monitorLine(run.id, {
+					source: "footprint",
+					message: `footprint result not stored: ${e instanceof Error ? e.message : String(e)}`,
+				});
 			});
 	}
 
@@ -655,8 +703,21 @@ export function createMemoryMonitor(deps: {
 		},
 		ack(id: string): void {
 			const ts = deps.now();
-			const t = engine.acknowledge(id, ts);
-			if (t) {
+			const seed = seeded.find((f) => f.findingId === id);
+			const t = seed ? null : engine.acknowledge(id, ts);
+			if (seed) {
+				if (seed.acknowledgedAt !== null) return;
+				seed.acknowledgedAt = ts;
+				upsertFinding(db, seed);
+				logTransition(
+					{
+						event: "acknowledged",
+						finding: { ...seed },
+						context: EMPTY_CONTEXT,
+					},
+					ts,
+				);
+			} else if (t) {
 				upsertFinding(db, t.finding);
 				logTransition(t, ts);
 			} else {
@@ -689,11 +750,10 @@ export function createMemoryMonitor(deps: {
 				firstSeen: ts,
 				lastSeen: ts,
 				acknowledgedAt: null,
-				evidence: { sessionId: key.subject, side: key.process },
+				evidence: { sessionId: key.subject, side: key.process, seeded: true },
 			};
 			upsertFinding(db, finding);
-			if (current) restoreEngine(current);
-			else engine.restore([finding], []);
+			seeded.push({ ...finding });
 			logTransition({ event: "open", finding, context: EMPTY_CONTEXT }, ts);
 			postStatus();
 		},
