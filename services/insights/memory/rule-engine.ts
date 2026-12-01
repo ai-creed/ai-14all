@@ -166,11 +166,10 @@ export function createRuleEngine(deps: {
 		return hits;
 	}
 
-	function resolve(entry: OpenEntry, key: string, ts: number): Transition {
+	function resolve(entry: OpenEntry, key: string): Transition {
 		openByKey.delete(key);
 		streaks.delete(key);
 		entry.finding.state = "resolved";
-		entry.finding.lastSeen = Math.max(entry.finding.lastSeen, ts);
 		return {
 			event: "resolved",
 			finding: { ...entry.finding },
@@ -232,7 +231,7 @@ export function createRuleEngine(deps: {
 			const expired =
 				entry.finding.rule === "orphan-terminal" ||
 				ts - entry.falseSince >= rules.resolveAfterMs;
-			if (expired) out.push(resolve(entry, key, ts));
+			if (expired) out.push(resolve(entry, key));
 		}
 		return out;
 	}
@@ -241,8 +240,8 @@ export function createRuleEngine(deps: {
 		onSample(input: EngineSampleInput): Transition[] {
 			return apply(input, true);
 		},
-		onRunEnd(ts: number): Transition[] {
-			const out = [...openByKey].map(([key, entry]) => resolve(entry, key, ts));
+		onRunEnd(_ts: number): Transition[] {
+			const out = [...openByKey].map(([key, entry]) => resolve(entry, key));
 			streaks = new Map();
 			return out;
 		},
