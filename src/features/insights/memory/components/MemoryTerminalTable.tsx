@@ -28,15 +28,16 @@ function StateCell({
 	return <span className={`tt-state ${state}`}>● {state}</span>;
 }
 
-function TerminalRow({
-	row,
-	maxTotal,
-}: {
-	row: TerminalTableRow;
-	maxTotal: number;
-}): React.ReactElement {
+/** "+2.0" / "−1.5" / "±0" (MB) */
+function signedDelta(bytes: number): string {
+	const mb = (Math.abs(bytes) / MB).toFixed(1);
+	if (mb === "0.0") return "±0";
+	return (bytes < 0 ? "−" : "+") + mb;
+}
+
+function TerminalRow({ row }: { row: TerminalTableRow }): React.ReactElement {
 	const swatch = SWATCH_KINDS.has(row.kind) ? row.kind : "shell";
-	const width = maxTotal > 0 ? (row.total / maxTotal) * 100 : 0;
+	const width = (row.share ?? 0) * 100;
 	return (
 		<div className="row-term" style={{ display: "contents" }}>
 			<div className="cell tt-name">
@@ -66,7 +67,7 @@ function TerminalRow({
 			<div
 				className={`cell r tt-delta${row.deltaRun > DELTA_UP_BYTES ? " up" : ""}`}
 			>
-				{row.deltaRun > 0 ? "+" + (row.deltaRun / MB).toFixed(1) : "—"}
+				{signedDelta(row.deltaRun)}
 			</div>
 		</div>
 	);
@@ -75,17 +76,19 @@ function TerminalRow({
 export function MemoryTerminalTable({
 	rows,
 	hasSamples,
+	totalLabel,
 }: {
 	/** `buildTerminalTable` output: terminals, then not attributed, then all terminals. */
 	rows: TerminalTableRow[];
 	hasSamples: boolean;
+	/** Label of the measured process total the not attributed row derives from. */
+	totalLabel: "measured" | "approximate";
 }): React.ReactElement {
 	const terminals = rows
 		.filter((r) => r.key !== "not-attributed" && r.key !== "all-terminals")
 		.sort((a, b) => b.total - a.total);
 	const other = rows.find((r) => r.key === "not-attributed");
 	const all = rows.find((r) => r.key === "all-terminals");
-	const maxTotal = Math.max(0, ...terminals.map((t) => t.total));
 
 	return (
 		<div className="mem-tt" data-zone="memory-terminals">
@@ -107,12 +110,12 @@ export function MemoryTerminalTable({
 						<div className="hd">share of terminals</div>
 						<div className="hd r">Δ run</div>
 						{terminals.map((row) => (
-							<TerminalRow key={row.key} row={row} maxTotal={maxTotal} />
+							<TerminalRow key={row.key} row={row} />
 						))}
 						{other && (
 							<div className="row-other" style={{ display: "contents" }}>
 								<div className="cell">{other.label}</div>
-								<div className="cell">measured − est.</div>
+								<div className="cell">{totalLabel} − est.</div>
 								<div className="cell r">—</div>
 								<div className="cell r">—</div>
 								<div className="cell r">—</div>

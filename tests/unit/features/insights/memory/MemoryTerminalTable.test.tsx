@@ -97,6 +97,7 @@ describe("MemoryTerminalTable", () => {
 					term("b", "renderer", 8, { state: "orphan", provider: null }),
 				])}
 				hasSamples
+				totalLabel="measured"
 			/>,
 		);
 		expect(screen.getByText("! orphan")).toBeInTheDocument();
@@ -112,6 +113,7 @@ describe("MemoryTerminalTable", () => {
 					term("b", "renderer", 2.5),
 				])}
 				hasSamples
+				totalLabel="measured"
 			/>,
 		);
 		const totals = container.querySelector(".row-total");
@@ -129,6 +131,7 @@ describe("MemoryTerminalTable", () => {
 			<MemoryTerminalTable
 				rows={table([term("a", "renderer", 10)])}
 				hasSamples
+				totalLabel="measured"
 			/>,
 		);
 		const other = container.querySelector(".row-other");
@@ -142,9 +145,59 @@ describe("MemoryTerminalTable", () => {
 	});
 
 	it("empty rows render the no-samples copy", () => {
-		render(<MemoryTerminalTable rows={table([], 0)} hasSamples={false} />);
+		render(
+			<MemoryTerminalTable
+				rows={table([], 0)}
+				hasSamples={false}
+				totalLabel="measured"
+			/>,
+		);
 		expect(screen.getByText("no memory samples yet")).toBeInTheDocument();
 		expect(screen.queryByText("all terminals")).not.toBeInTheDocument();
+	});
+
+	it("labels the not attributed row approximate when totals are", () => {
+		const { container } = render(
+			<MemoryTerminalTable
+				rows={table([term("a", "renderer", 10)])}
+				hasSamples
+				totalLabel="approximate"
+			/>,
+		);
+		const cells = container.querySelectorAll(".row-other .cell");
+		expect(cells[1].textContent).toBe("approximate − est.");
+	});
+
+	it("Δ run shows signed values, including negative and zero", () => {
+		const { container } = render(
+			<MemoryTerminalTable
+				rows={table([
+					term("a", "renderer", 30, { deltaRun: 2 * MB }),
+					term("b", "renderer", 20, { deltaRun: -1.5 * MB }),
+					term("c", "renderer", 10, { deltaRun: 0 }),
+				])}
+				hasSamples
+				totalLabel="measured"
+			/>,
+		);
+		const deltas = [...container.querySelectorAll(".row-term .tt-delta")].map(
+			(c) => c.textContent,
+		);
+		expect(deltas).toEqual(["+2.0", "−1.5", "±0"]);
+	});
+
+	it("share bar width is the row's share of all terminals", () => {
+		const { container } = render(
+			<MemoryTerminalTable
+				rows={table([term("a", "renderer", 30), term("b", "renderer", 10)])}
+				hasSamples
+				totalLabel="measured"
+			/>,
+		);
+		const widths = [
+			...container.querySelectorAll<HTMLElement>(".tt-bar .p"),
+		].map((b) => b.style.width);
+		expect(widths).toEqual(["75%", "25%"]);
 	});
 });
 

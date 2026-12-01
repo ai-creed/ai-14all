@@ -36,14 +36,30 @@ function signed(bytes: number): string {
 	return (bytes < 0 ? "−" : "+") + formatBytes(Math.abs(bytes));
 }
 
+/**
+ * `total` sums every process series, so it is only "measured" when each of
+ * them is; an approximate GPU/helper value (before `footprint` runs) makes the
+ * total approximate too.
+ */
+function totalLabel(
+	point: InsightsMemoryPoint | undefined,
+): "measured" | "approximate" {
+	if (!point) return "measured";
+	return Object.values(point.series).some((s) => s?.label === "approximate")
+		? "approximate"
+		: "measured";
+}
+
 function Tiles({
 	tiles,
 	peakBytes,
 	stale,
+	label,
 }: {
 	tiles: MemoryTiles;
 	peakBytes: number;
 	stale: boolean;
+	label: "measured" | "approximate";
 }): React.ReactElement {
 	const { typical, findings } = tiles;
 	const above = typical !== null && tiles.nowBytes > typical.p75;
@@ -65,7 +81,7 @@ function Tiles({
 		<div className="idb-stats idb-stats--mem">
 			<div className={`idb-stat${stale ? " is-stale" : ""}`}>
 				<div className="k">
-					app memory now · measured
+					app memory now · {label}
 					{stale && <span className="mem-tag is-stale">stale</span>}
 				</div>
 				<div className="v">{formatBytes(tiles.nowBytes)}</div>
@@ -163,10 +179,7 @@ export function MemoryView({
 			<div className="idb-state idb-state--error">
 				<span className="glyph">!</span>
 				<div className="h">insights store unavailable</div>
-				<p className="p">
-					memory samples could not be read · they are still being recorded and
-					will recover on retry
-				</p>
+				<p className="p">memory data can&apos;t be read right now</p>
 			</div>
 		);
 	} else if (status === "off") {
@@ -208,6 +221,7 @@ export function MemoryView({
 	} else {
 		const run = data.runs.find((r) => r.appRunId === data.runId) ?? null;
 		const last = points[points.length - 1];
+		const label = totalLabel(last);
 		const table = buildTerminalTable(
 			data.terminals,
 			processLabels,
@@ -227,6 +241,7 @@ export function MemoryView({
 					tiles={tiles}
 					peakBytes={peakOf(run, points)}
 					stale={last?.rendererStale === true}
+					label={label}
 				/>
 				<div className="mem-body">
 					<div className="mem-grid">
@@ -234,7 +249,11 @@ export function MemoryView({
 						{findingsList}
 					</div>
 					<MemoryProcesses points={points} />
-					<MemoryTerminalTable rows={table} hasSamples={points.length > 0} />
+					<MemoryTerminalTable
+						rows={table}
+						hasSamples={points.length > 0}
+						totalLabel={label}
+					/>
 				</div>
 			</>
 		);
