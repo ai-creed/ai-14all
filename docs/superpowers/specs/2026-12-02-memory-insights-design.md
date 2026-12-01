@@ -99,11 +99,9 @@ Measured with a probe app and compared against `footprint` (the Activity Monitor
   working set labelled **approximate**.
 - **If `footprint` is missing, fails, or takes > 2 s:** stay approximate and log it once per run.
   Retry on the next 5-minute tick.
-- The builder measures `footprint`'s cost in the first task and records it here. If it is unacceptable,
-  the fallback is approximate-only for GPU/helpers.
 - **Measured cost:** median about 52 ms over 10 runs on two Electron (Slack Helper) pids, range
-  51–57 ms. That is under the 500 ms budget, so GPU/helpers stay **measured** and the approximate-only
-  fallback was not needed.
+  51–57 ms. That is about 3 % of the 2 s timeout above, once per 5 minutes on the worker thread (never
+  on main), so GPU/helpers stay **measured** and the approximate-only fallback was not needed.
 - **Parser:** it reads the per-process header lines, `<name> [pid]: … Footprint: N <unit>`.
 - Windows/Linux footprint is unsupported; values there stay approximate.
 
@@ -138,9 +136,10 @@ holds the latest one):
 - Renderer `getProcessMemoryInfo().private`, `getHeapStatistics()` and `getBlinkMemoryInfo()`.
 - **Per renderer terminal-registry entry:** `sessionId`, `rows held`, `cols`, `altScreen`, `attached`,
   `released`. This needs a read-only `stats()` on `terminal-registry.ts`.
-- **Session attribution:** for each registry entry, the owning `ProcessSession`'s `id`, `workspaceId`,
-  `worktreeId` and `provider` (`AgentProvider | null`). Also whether the session still exists in
-  workspace state (`removed: boolean`).
+- **Session attribution:** for each registry entry, the owning `ProcessSession`'s `id`, `workspaceId`
+  and `provider` (`AgentProvider | null`). Also whether the session still exists in workspace state
+  (`removed: boolean`). The payload keeps a `worktreeId` field, but it is always stored null (see the
+  deviation under **Privacy** below).
   - `label` and `command` are **not stored**: `label` can be user-entered text and `command` is a
     command line.
   - The dashboard resolves the display label from live workspace state when the process still exists.
@@ -166,7 +165,7 @@ measured 23.5 MB per 10 000 × 200 terminal. Both renderer and main use the same
 drawing layer and DOM are excluded and stated as such in the UI.
 
 **Privacy:**
-- Ids and labels only.
+- Ids and `provider` only.
 - No terminal text, titles, cwd or paths. `assertNoAbsolutePathsDeep` already enforces paths at insert.
 - Workspace display names are resolved in the dashboard from the renderer's workspace index, exactly as
   the workspaces view does today.
@@ -174,6 +173,12 @@ drawing layer and DOM are excluded and stated as such in the UI.
   workspace ids are path-keyed. The store path guard rejected these and silently stopped capture (found
   by e2e). So renderer entries **never store `worktreeId`** (always null), and `workspaceId` is stored
   only when it contains no `/` or `\` (path-keyed workspaces store null).
+- **Main-side id check:** main does not trust the renderer's sanitizing. The report schema
+  (`shared/models/memory-report.ts`) turns any nullable id (`processSessionId`, `workspaceId`,
+  `worktreeId`) that contains `/` or `\`, looks like an absolute path (`/`, `~`, `X:\`, `X:/`, `\\`),
+  or exceeds 128 characters into null, and `provider` that fails the same check with a 64-character cap into null. An
+  entry or expected item whose required id fails the same check is dropped. A hostile id therefore
+  cannot make every insert of the sample throw and fill the outbox.
 
 ## 6. Storage
 
@@ -271,8 +276,9 @@ record any change here).
 ## 8. Log for agents — `logs/memory-warnings.jsonl`
 
 - **Location:** `<userData>/logs/memory-warnings.jsonl`, next to the existing audit logs.
-- **Writer:** the insights worker. Same append-only, best-effort, 5 MB truncate-oldest pattern as
-  `PtyInputAuditLogger`. It never throws into the app.
+- **Writer:** the insights worker. Append-only and best-effort, like `PtyInputAuditLogger`. When the
+  file is over 5 MB at worker start, it is **truncated to empty** (not trimmed to the newest lines). It
+  never throws into the app.
 - **One line per transition:**
 
 ```json
@@ -284,9 +290,14 @@ record any change here).
 ```
 
 - `findingId` is the **log ref** the dashboard shows and copies. An agent greps the file for it.
-- **Logged:** ids and labels only, never content (§5 privacy).
+- **Logged:** ids and `provider` only, never labels or content (§5 privacy).
 - **Also logged** as `event: "monitor"` lines: sampler and worker failures, and the first `footprint`
   failure per run. These tell an agent whether the monitor itself was healthy.
+  - **Sampler:** main forwards each sampler error and each tick over 20 ms (`slow tick N ms`) to the
+    worker (`reportMemoryMonitor`), which writes it with `source: "sampler"`.
+  - **Worker:** any monitor failure (boot, apply, hourly, ack) is written with `source: "worker"` and
+    the error message, at most once per run per distinct message, so a failure that repeats on every
+    sample writes one line.
 
 ## 9. Badge and dashboard
 
@@ -354,6 +365,14 @@ Must pass the ai-14all-ux-design conformance checklist in dark, light, warm and 
   20 ms.
 - **Renderer, per 30 s tick:** heap/blink reads + one pass over registry entries. No DOM reads.
 - **Worker:** one insert per sample, the rule evaluation, and hourly thinning.
+- **Worker reads:** the run list and the typical band never parse raw or aggregate payloads in JS for
+  every run. Awake time comes from markers and sample timestamps (aggregate `sampleTs` via
+  `json_each`), peak from aggregate maxima in SQL plus one pass over the (≤ 24 h) raw samples, and
+  the typical band from three window fields read with `json_extract`. Per-run summaries are cached
+  for the worker's lifetime and rebuilt when the run's row count or ts span changes. Measured in
+  `tests/perf/memory-queries.perf.test.ts` (365 one-day runs plus an open run with 24 h of raw
+  samples): about 12 ms median each, under a 500 ms budget (about 600 ms each before the change).
+- **Typical band request:** the dashboard asks for at most the newest 48 awake hours (the IPC cap).
 - The monitor's own processes appear in the samples like everything else, so its cost is visible.
 
 ## 11. Constraints
@@ -365,8 +384,9 @@ Must pass the ai-14all-ux-design conformance checklist in dark, light, warm and 
     `electron/main/services/`.
 - **Insights rules:** consent gating, no absolute paths, content-free observations, at-least-once
   delivery, idempotent inserts.
-- **CSS:** new styles go in the existing insights module under `src/styles/modules/` per
-  `docs/shared/styling-architecture.md`. No new tokens.
+- **CSS:** new styles go in the owning insights modules under `src/styles/modules/` per
+  `docs/shared/styling-architecture.md`: `insights.css` (badge dot, overlay) and `insights-memory.css`
+  (the memory view, split out for the 800-line module cap; §9). No new tokens.
 - **Tests:**
   - TDD;
   - rules and thinning as pure unit tests with synthetic sample sequences (each rule: fires, does not
@@ -480,18 +500,29 @@ Must pass the ai-14all-ux-design conformance checklist in dark, light, warm and 
    is open, it focuses that window and switches it to the memory tab, which needs a `view` argument on
    the focus path in `insights-window.ts`.
 
-8. **Implementation decisions (from the plan).**
-   - **Reads with capture off:** a read-only worker, forked on demand, serves them. It is killed after
-     30 s idle, and killed before enable and before delete-all. The read-only shell never migrates or
-     writes. Verified by e2e.
-   - **Badge:** hidden while capture is off (§9).
-   - **Renderer identity:** taken from `event.sender`, never from the payload.
-   - **Attribution:** done across all hydrated workspaces.
-   - **Exactly-once application:** identity-based, including late samples. Boot reconciliation is bounded
-     by the 24 h raw retention. **Known limit:** a sample whose apply failed can be missed only if the
-     worker stays down for 24 h.
-   - **Detached-window labels:** taken from persisted restore state
-     (`snapshot.worktreeSessions[].processSessions`).
+8. **Implementation decisions (from the plan).** Numbers are the plan's decision numbers.
+   - **Trend windows carry `ruleTotalMean` and `sampledMs` (Plan decision 1):** the `above-typical`
+     baseline reads them because windows are keyed by awake uptime and never thinned.
+   - **Reads with capture off (Plan decision 2):** a read-only worker, forked on demand, serves them,
+     because with consent off there is no capture worker (master kill). It is killed after 30 s idle,
+     and killed before enable and before delete-all. The read-only shell never migrates or writes. A
+     store it cannot open (corrupt, locked) answers empty and logs once instead of crashing on every
+     refresh. Verified by e2e.
+   - **Badge hidden while capture is off (Plan decision 3):** acknowledge is disabled then (§11a.3),
+     so a lit badge could not be cleared (§9). It is also cleared when the capture worker's re-fork
+     gives up, since nothing evaluates then.
+   - **Renderer identity from `event.sender` (Plan decision 4):** never from the payload, so a renderer
+     cannot report as the other window.
+   - **Attribution across all hydrated workspaces (Plan decision 5):** the terminal registry holds
+     output for every hydrated workspace, so the report must too.
+   - **Lossless late samples (Plan decision 6):** aggregates carry `sampleTs`, so a late raw sample is
+     either already represented (dropped) or merged into its bucket, never lost or double-counted.
+   - **Exactly-once application (Plan decision 7):** identity-based (sample ts within its run),
+     including late samples, because "newest stored ts" cannot tell a late sample from a duplicate.
+     Boot reconciliation is bounded by the 24 h raw retention. **Known limit:** a sample whose apply
+     failed can be missed only if the worker stays down for 24 h.
+   - **Detached-window labels from persisted restore state (Plan decision 8):** that window has no live
+     workspace state (`snapshot.worktreeSessions[].processSessions`).
    - **Findings in e2e:** the seeded finding (test seam only) is engine-independent. It is persisted,
      logged and shown as `open` until acknowledged or the run ends.
    - **Consent off:** sampler and reporter stop is proven by unit tests (sampler stop, reporter
