@@ -92,11 +92,11 @@ export function ackFinding(
 		 WHERE finding_id = ? AND acknowledged_at IS NULL`,
 	).run(ts, findingId);
 	const row = db
-		.prepare(`SELECT * FROM memory_findings WHERE finding_id = ?`)
+		.prepare("SELECT * FROM memory_findings WHERE finding_id = ?")
 		.get(findingId) as Row | undefined;
 	return row ? fromRow(row) : null;
 }
 
 export function pruneFindings(db: Database.Database, cutoffMs: number): void {
-	db.prepare(`DELETE FROM memory_findings WHERE last_seen < ?`).run(cutoffMs);
+	db.prepare("DELETE FROM memory_findings WHERE last_seen < ?").run(cutoffMs);
 }
