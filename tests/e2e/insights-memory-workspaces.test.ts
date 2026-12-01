@@ -38,8 +38,8 @@ import { closeApp } from "./fixtures/close-app";
 
 const HERE = dirname(fileURLToPath(import.meta.url)); // ESM-safe; no __dirname
 
-/** Renderer reporter interval (30 s) plus slack. */
-const RENDERER_REPORT_WAIT_MS = 35_000;
+/** Covers one missed 30 s renderer report cadence under load. */
+const RENDERER_REPORT_WAIT_MS = 75_000;
 
 const enabledSettings = JSON.stringify({
 	version: 1,
@@ -267,7 +267,7 @@ test("terminals in a non-active workspace stay attributed; a closed one is relea
 					.map((t) => t.sessionId)
 					.sort();
 			},
-			{ timeout: RENDERER_REPORT_WAIT_MS + 10_000, intervals: [1_000] },
+			{ timeout: RENDERER_REPORT_WAIT_MS, intervals: [1_000] },
 		)
 		.toEqual([sessionA, sessionB].sort());
 
@@ -309,24 +309,62 @@ test("terminals in a non-active workspace stay attributed; a closed one is relea
 	await activateMain(nameA);
 	await expect(await activeSlotSessionId()).toBe(sessionA);
 	await activeHost().getByTestId("slot-close-0").click();
-	const confirm = page.getByTestId("confirm-dialog");
-	if (await confirm.isVisible({ timeout: 2_000 }).catch(() => false)) {
-		await page.getByTestId("confirm-dialog-confirm").click();
-	}
+	// Closing a running shell always confirms (default setting).
+	await expect(page.getByTestId("confirm-dialog")).toBeVisible({
+		timeout: 5_000,
+	});
+	await page.getByTestId("confirm-dialog-confirm").click();
 	// The session respawns a fresh shell into the emptied slot; A's original
 	// terminal must be gone from every pane.
 	await expect(
 		page.locator(`[data-terminal-session-id="${sessionA}"]`),
 	).toHaveCount(0, { timeout: 10_000 });
+	const replacementA = await activeSlotSessionId();
+	expect(replacementA).not.toBe(sessionA);
 
-	// Let a renderer report taken after the close land, then ≥ 3 samples on it.
-	await page.waitForTimeout(RENDERER_REPORT_WAIT_MS);
+	// A renderer report taken after the close has landed once the replacement
+	// shell has a live renderer row.
+	await expect
+		.poll(
+			async () =>
+				byKey(await sampleAndRead(page), "renderer", replacementA)?.state ??
+				null,
+			{ timeout: RENDERER_REPORT_WAIT_MS, intervals: [1_000] },
+		)
+		.toBe("live");
+
+	// ≥ 3 samples on that report: A's original terminal is released from the
+	// renderer registry (so later reports no longer carry it) and never
+	// orphaned on either side; B stays live. The run series keeps each
+	// terminal's last observation, so release is read from the registry.
 	const afterClose = await takeMoreSamples(page, 4);
-	expect(
-		afterClose.terminals.filter(
-			(t) => t.sessionId === sessionA && t.state === "orphan",
-		),
-	).toEqual([]);
-	expect(byKey(afterClose, "renderer", sessionB)?.state).toBe("live");
+	await expect
+		.poll(
+			async () => {
+				const snap = await sampleAndRead(page);
+				const held = await page.evaluate(
+					(id) =>
+						(
+							window as unknown as {
+								__ai14allTerminalRegistry: {
+									entries(): { sessionId: string }[];
+								};
+							}
+						).__ai14allTerminalRegistry
+							.entries()
+							.some((e) => e.sessionId === id),
+					sessionA,
+				);
+				return {
+					aHeldInRenderer: held,
+					aOrphan: snap.terminals.filter(
+						(t) => t.sessionId === sessionA && t.state === "orphan",
+					).length,
+					bRenderer: byKey(snap, "renderer", sessionB)?.state ?? null,
+				};
+			},
+			{ timeout: 10_000, intervals: [1_000] },
+		)
+		.toEqual({ aHeldInRenderer: false, aOrphan: 0, bRenderer: "live" });
 	expectNoAttributionFindings(afterClose);
 });
