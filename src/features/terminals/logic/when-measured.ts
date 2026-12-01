@@ -52,7 +52,9 @@ export function whenMeasured(opts: WhenMeasuredOptions): () => void {
 	};
 
 	const rearm = () => {
-		if (cancelled || done) return;
+		// Render and resize can both fire before either subscription is disposed;
+		// a second chain would orphan the first frame id past cancel().
+		if (cancelled || done || frameId !== undefined) return;
 		disposeSubscriptions();
 		frameCount = 0;
 		frameId = opts.frames.request(poll);

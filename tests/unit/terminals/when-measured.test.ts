@@ -2,27 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	MEASURE_FRAME_BUDGET,
 	whenMeasured,
-	type FrameScheduler,
 } from "../../../src/features/terminals/logic/when-measured";
+import { makeManualFrames } from "./helpers/manual-frames";
 
 function makeHarness() {
-	let queue: Array<{ id: number; cb: () => void }> = [];
-	let nextId = 1;
-	const frames: FrameScheduler & { request: ReturnType<typeof vi.fn> } = {
-		request: vi.fn((cb: () => void) => {
-			const id = nextId++;
-			queue.push({ id, cb });
-			return id;
-		}),
-		cancel: vi.fn((id: number) => {
-			queue = queue.filter((q) => q.id !== id);
-		}),
-	};
-	const tick = () => {
-		const current = queue;
-		queue = [];
-		for (const q of current) q.cb();
-	};
+	const frames = makeManualFrames();
 	let dims: { cols: number; rows: number } | undefined;
 	let renderCb: (() => void) | undefined;
 	let resizeCb: (() => void) | undefined;
@@ -47,7 +31,8 @@ function makeHarness() {
 	return {
 		opts,
 		frames,
-		tick,
+		tick: frames.tick,
+		pending: frames.pending,
 		run,
 		onDeferred,
 		renderDispose,
@@ -143,6 +128,26 @@ describe("whenMeasured", () => {
 		h2.setDims({ cols: 80, rows: 24 });
 		h2.tick();
 		expect(h2.run).not.toHaveBeenCalled();
+	});
+
+	it("render and resize firing back to back start exactly one poll chain", () => {
+		const h = makeHarness();
+		const cancel = whenMeasured(h.opts);
+		exhaust(h);
+		const requests = h.frames.request.mock.calls.length;
+		h.fireRender();
+		h.fireResize();
+		expect(h.frames.request.mock.calls.length).toBe(requests + 1);
+		h.tick();
+		expect(h.frames.request.mock.calls.length).toBe(requests + 2);
+		cancel();
+		const afterCancel = h.frames.request.mock.calls.length;
+		h.setDims({ cols: 80, rows: 24 });
+		h.tick();
+		h.tick();
+		expect(h.run).not.toHaveBeenCalled();
+		expect(h.frames.request.mock.calls.length).toBe(afterCancel);
+		expect(h.pending()).toBe(0);
 	});
 
 	it("cancel after run is harmless", () => {

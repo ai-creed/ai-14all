@@ -1,4 +1,8 @@
+// Must stay the first import: it has to run before xterm's module body.
+import { installCanvasStub } from "./canvas-stub";
 import { Terminal } from "xterm";
+
+const referenceHosts = new WeakMap<Terminal, HTMLElement>();
 
 export function installMatchMediaPolyfill(): void {
 	window.matchMedia = ((media: string) => ({
@@ -11,6 +15,11 @@ export function installMatchMediaPolyfill(): void {
 	})) as unknown as typeof window.matchMedia;
 }
 
+export function installXtermJsdomPolyfills(): void {
+	installMatchMediaPolyfill();
+	installCanvasStub();
+}
+
 export function writeAsync(term: Terminal, data: string): Promise<void> {
 	return new Promise((resolve) => term.write(data, resolve));
 }
@@ -20,7 +29,7 @@ export function makeReferenceTerminal(opts: {
 	rows: number;
 	scrollback: number;
 }): Terminal {
-	installMatchMediaPolyfill();
+	installXtermJsdomPolyfills();
 	const term = new Terminal({
 		cols: opts.cols,
 		rows: opts.rows,
@@ -30,6 +39,7 @@ export function makeReferenceTerminal(opts: {
 	const host = document.createElement("div");
 	document.body.appendChild(host);
 	term.open(host);
+	referenceHosts.set(term, host);
 	return term;
 }
 
@@ -56,4 +66,6 @@ export async function disposeAfterRender(term: Terminal): Promise<void> {
 		requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
 	);
 	term.dispose();
+	referenceHosts.get(term)?.remove();
+	referenceHosts.delete(term);
 }

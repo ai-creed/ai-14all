@@ -1,10 +1,11 @@
-import { Terminal } from "xterm";
-import { describe, expect, it, vi } from "vitest";
-import { syncViewportFromBuffer } from "../../../src/features/terminals/logic/xterm-viewport-sync";
+// The harness must load before xterm (it stubs canvas for xterm's module body).
 import {
 	disposeAfterRender,
 	makeReferenceTerminal,
 } from "./helpers/xterm-jsdom";
+import { Terminal } from "xterm";
+import { describe, expect, it, vi } from "vitest";
+import { syncViewportFromBuffer } from "../../../src/features/terminals/logic/xterm-viewport-sync";
 
 type CoreWithViewport = { _core: { viewport: { reset(): void } } };
 
