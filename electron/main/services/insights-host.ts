@@ -203,8 +203,9 @@ export class InsightsHost {
 		(r: InsightsReadResult<unknown>) => void
 	>();
 	// Read-only worker for memory reads while capture is off (no capture worker).
-	// It answers only `query` and `closeStore`, so nothing else is ever posted to
-	// it or awaited from it. Never re-forked automatically: the next read forks.
+	// Only memory `query` messages are posted to it (delete-all kills it rather
+	// than closing its store), and only their replies are awaited. Never re-forked
+	// automatically: the next read forks.
 	private readProc: UtilityProcess | null = null;
 	private readSpawned = false;
 	private readQueue: MainToInsightsWorker[] = [];
@@ -559,8 +560,9 @@ export class InsightsHost {
 			return;
 		}
 		if (msg.kind === "memoryStatus") {
-			// A report that lands after consent was withdrawn is stale: drop it.
-			if (!this.enabled) return;
+			// A report that lands after consent was withdrawn, or while a wipe is
+			// deleting the store it describes, is stale: drop it.
+			if (!this.enabled || this.wiping) return;
 			this.memoryStatus = msg.status;
 			this.pushMemoryStatus();
 			return;
@@ -645,7 +647,11 @@ export class InsightsHost {
 			this.readQueue = [];
 		});
 		proc.on("exit", () => {
+			// A deliberate stop already dropped the handle, so only a crash gets here.
 			if (this.readProc !== proc) return;
+			console.error(
+				"[insights] read-only worker exited unexpectedly (corrupt or locked store?); the next memory read forks a new one.",
+			);
 			this.dropReadWorker();
 		});
 		return proc;

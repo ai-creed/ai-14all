@@ -129,22 +129,30 @@ describe("InsightsHost read-only worker", () => {
 		expect(read.kill).not.toHaveBeenCalled();
 		vi.advanceTimersByTime(1);
 		expect(read.kill).toHaveBeenCalledTimes(1);
+		// A deliberate kill is not an error, even when its exit arrives.
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		read.emit("exit");
+		expect(error).not.toHaveBeenCalled();
 		// The next read forks a fresh one.
 		void host.memoryQuery({ name: "memoryRuns" });
 		expect(procs).toHaveLength(2);
 	});
 
 	it("never re-forks a read worker that exits; the next query forks again", () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
 		const { host, procs } = setup();
 		void host.memoryQuery({ name: "memoryRuns" });
 		procs[0].emit("spawn");
 		procs[0].emit("exit");
 		expect(procs).toHaveLength(1);
+		// An unexpected exit is logged once, never silent.
+		expect(error).toHaveBeenCalledTimes(1);
 		void host.memoryQuery({ name: "memoryRuns" });
 		expect(procs).toHaveLength(2);
 	});
 
 	it("settles in-flight read-worker queries as busy when it exits", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {});
 		const { host, procs } = setup();
 		const p = host.memoryQuery({ name: "memoryRuns" });
 		procs[0].emit("spawn");
@@ -245,6 +253,22 @@ describe("InsightsHost read-only worker", () => {
 		await wipe;
 	});
 
+	it("ignores a memoryStatus posted during a wipe, before storeClosed", async () => {
+		const { host, procs, sent } = setup();
+		host.setEnabled(true);
+		const capture = procs[0];
+		capture.emit("spawn");
+		reply(capture, { kind: "memoryStatus", status: STATUS });
+		const wipe = host.deleteAll();
+		const before = sent.length;
+		reply(capture, { kind: "memoryStatus", status: STATUS });
+		expect(host.getMemoryStatus().status).toBeNull();
+		expect(sent).toHaveLength(before);
+		reply(capture, { kind: "storeClosed", requestId: "delete-all" });
+		await wipe;
+		expect(host.getMemoryStatus().status).toBeNull();
+	});
+
 	it("drops a memoryStatus arriving while consent is off", () => {
 		const { host, procs, sent } = setup({ drain: true });
 		host.setEnabled(true);
@@ -275,9 +299,6 @@ describe("InsightsHost read-only worker", () => {
 		read.emit("spawn");
 		vi.advanceTimersByTime(2000);
 		await expect(p).resolves.toEqual({ ok: false, reason: "timeout" });
-		expect(() =>
-			reply(read, { kind: "memoryResult", requestId: "m-1", result: ["late"] }),
-		).not.toThrow();
 		const next = host.memoryQuery({ name: "memoryRuns" });
 		reply(read, { kind: "memoryResult", requestId: "m-1", result: ["late"] });
 		reply(read, { kind: "memoryResult", requestId: "m-2", result: ["fresh"] });
