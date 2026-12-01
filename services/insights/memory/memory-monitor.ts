@@ -1,0 +1,701 @@
+import type Database from "better-sqlite3";
+import {
+	insertObservation,
+	type ObservationInput,
+} from "../store/observations.js";
+import {
+	ackFinding,
+	loadOpenFindings,
+	upsertFinding,
+} from "./findings-store.js";
+import type { runFootprint } from "./footprint-probe.js";
+import {
+	AppMemoryWindowPayload,
+	MEMORY_KINDS,
+	type AppMemory,
+	type AppMemoryAgg,
+	type AppMemoryFootprint,
+	type AppMemoryWindow,
+	type ProcessMetric,
+} from "./memory-payloads.js";
+import { memoryTypical } from "./memory-queries.js";
+import { MEMORY_RULES } from "./memory-rules.js";
+import { MemoryWarningLog } from "./memory-warning-log.js";
+import {
+	createRuleEngine,
+	findingId,
+	type EngineSampleInput,
+	type Finding,
+	type MemoryStatus,
+	type Transition,
+	type TransitionContext,
+} from "./rule-engine.js";
+import { createRunTracker, runEndsFor, type RunEvent } from "./run-tracker.js";
+import { isRepresented, thinMemory } from "./thinning.js";
+import { resolveSampleTotals, type FootprintCarry } from "./totals.js";
+import {
+	createWindowAccumulator,
+	lateSampleWindow,
+	mergeLateSample,
+	type WindowInput,
+} from "./trend-windows.js";
+
+// Task 30 adds this message to InsightsWorkerToMain.
+export type MemoryStatusMessage = {
+	kind: "memoryStatus";
+	status: MemoryStatus;
+};
+
+type MonitorDetail = {
+	source: "sampler" | "worker" | "footprint";
+	message: string;
+	ms?: number;
+};
+
+/** Streaks and resolve timers never need more than 30 min; 60 min is the replay span. */
+const RESTORE_MS = 3_600_000;
+const HOUR_MS = 3_600_000;
+const MARKERS: Record<string, RunEvent["kind"]> = {
+	"app.memory.suspend": "suspend",
+	"app.memory.resume": "resume",
+	"app.memory.run-end": "run-end",
+};
+const EMPTY_CONTEXT: TransitionContext = {
+	totalMB: 0,
+	rendererMB: 0,
+	mainMB: 0,
+	sessions: 0,
+	rendererStale: false,
+};
+const KIND_LIST = MEMORY_KINDS.map((k) => `'${k}'`).join(",");
+const EVENT_KINDS =
+	"'app.memory','app.memory.suspend','app.memory.resume','app.memory.run-end'";
+
+interface RawSample {
+	ts: number;
+	sample: AppMemory;
+}
+
+interface RunState {
+	id: string;
+	firstTs: number;
+	tracker: ReturnType<typeof createRunTracker>;
+	acc: ReturnType<typeof createWindowAccumulator>;
+	/** Mirror of the accumulator's in-progress inputs, to reopen it at a new index. */
+	pending: WindowInput[];
+	/** Closed, persisted windows. */
+	windows: AppMemoryWindow[];
+	/** Every sample ts held by a window or the in-progress window. */
+	applied: Set<number>;
+	newestTs: number;
+	lastProbeTs: number | null;
+	probeFailureLogged: boolean;
+	ended: boolean;
+	typical: Map<number, EngineSampleInput["typical"]>;
+}
+
+function newRun(id: string, firstTs: number, startIndex = 0): RunState {
+	return {
+		id,
+		firstTs,
+		tracker: createRunTracker(id),
+		acc: createWindowAccumulator(id, startIndex),
+		pending: [],
+		windows: [],
+		applied: new Set(),
+		newestTs: Number.NEGATIVE_INFINITY,
+		lastProbeTs: null,
+		probeFailureLogged: false,
+		ended: false,
+		typical: new Map(),
+	};
+}
+
+function probePids(sample: AppMemory): ProcessMetric[] {
+	const renderers = new Set<number>();
+	for (const part of [sample.mainWindow, sample.insightsWindow]) {
+		if (part) renderers.add(part.pid);
+	}
+	return sample.processes.filter(
+		(p) => p.type !== "Browser" && p.type !== "Tab" && !renderers.has(p.pid),
+	);
+}
+
+export function createMemoryMonitor(deps: {
+	db: Database.Database;
+	logsDir: string;
+	now(): number;
+	runFootprint: typeof runFootprint;
+	post(msg: MemoryStatusMessage): void;
+	readOnly?: boolean;
+}) {
+	const { db } = deps;
+	const log = new MemoryWarningLog({ logsDir: deps.logsDir });
+	let current: RunState | null = null;
+	let engine = createRuleEngine({ appRunId: "" });
+	let ended = new Set<string>();
+	let dirty = false;
+	let lastStatus: string | null = null;
+
+	// ---- reads ----------------------------------------------------------
+
+	function rawSamples(
+		runId: string,
+		sinceTs = Number.NEGATIVE_INFINITY,
+	): RawSample[] {
+		const rows = db
+			.prepare(
+				`SELECT event_ts, payload FROM observations
+				WHERE kind = 'app.memory' AND app_run_id = ? AND event_ts >= ?
+				ORDER BY event_ts`,
+			)
+			.all(runId, sinceTs) as { event_ts: number; payload: string }[];
+		return rows.map((r) => ({
+			ts: r.event_ts,
+			sample: JSON.parse(r.payload) as AppMemory,
+		}));
+	}
+
+	/** A tracker over the run's markers and every stored sample ts, with each sample's gap flag. */
+	function freshTracker(runId: string, skipTs: number | null) {
+		const events: RunEvent[] = [];
+		const rows = db
+			.prepare(
+				`SELECT kind, event_ts, payload FROM observations
+				WHERE app_run_id = ? AND kind IN (${EVENT_KINDS}, 'app.memory.agg')`,
+			)
+			.all(runId) as { kind: string; event_ts: number; payload: string }[];
+		for (const r of rows) {
+			if (r.kind === "app.memory.agg") {
+				const agg = JSON.parse(r.payload) as AppMemoryAgg;
+				for (const ts of agg.sampleTs) events.push({ kind: "sample", ts });
+			} else if (r.kind === "app.memory") {
+				if (r.event_ts !== skipTs)
+					events.push({ kind: "sample", ts: r.event_ts });
+			} else events.push({ kind: MARKERS[r.kind]!, ts: r.event_ts });
+		}
+		events.sort((a, b) => a.ts - b.ts);
+		const tracker = createRunTracker(runId);
+		const gaps = new Map<number, boolean>();
+		for (const e of events) {
+			const { gap } = tracker.push(e);
+			if (e.kind === "sample") gaps.set(e.ts, gap);
+		}
+		return { tracker, gaps };
+	}
+
+	/**
+	 * The latest successful probe before `ts`. With `processes`, an entry is
+	 * kept only while its pid has the creation time it had when probed.
+	 */
+	function carryAt(
+		runId: string,
+		ts: number,
+		processes: ProcessMetric[] | null,
+	): FootprintCarry {
+		const carry: FootprintCarry = new Map();
+		const row = db
+			.prepare(
+				`SELECT event_ts, payload FROM observations
+				WHERE kind = 'app.memory.footprint' AND app_run_id = ? AND event_ts < ?
+				AND json_extract(payload, '$.failed') = 0
+				ORDER BY event_ts DESC LIMIT 1`,
+			)
+			.get(runId, ts) as { event_ts: number; payload: string } | undefined;
+		if (!row) return carry;
+		const fp = JSON.parse(row.payload) as AppMemoryFootprint;
+		let probed: Map<number, number> | null = null;
+		if (processes) {
+			const at = db
+				.prepare(
+					"SELECT payload FROM observations WHERE kind = 'app.memory' AND app_run_id = ? AND event_ts = ?",
+				)
+				.get(runId, row.event_ts) as { payload: string } | undefined;
+			// Without the probed sample the pids cannot be verified.
+			if (!at) return carry;
+			const probedSample = JSON.parse(at.payload) as AppMemory;
+			probed = new Map(
+				probedSample.processes.map((p) => [p.pid, p.creationTime]),
+			);
+		}
+		for (const r of fp.results) {
+			if (processes && probed) {
+				const live = processes.find((p) => p.pid === r.pid);
+				if (!live || probed.get(r.pid) !== live.creationTime) continue;
+			}
+			carry.set(r.pid, { bytes: r.footprintBytes, measuredAt: row.event_ts });
+		}
+		return carry;
+	}
+
+	function typicalFor(
+		run: RunState,
+		awakeMs: number,
+	): EngineSampleInput["typical"] {
+		const hour = Math.floor(awakeMs / HOUR_MS);
+		if (!run.typical.has(hour)) {
+			const band = memoryTypical(db, run.id, [hour])[0];
+			run.typical.set(
+				hour,
+				band ? { p25: band.p25, p75: band.p75, runs: band.runs } : null,
+			);
+		}
+		return run.typical.get(hour)!;
+	}
+
+	function inputs(run: RunState, s: RawSample, gap: boolean, awakeMs: number) {
+		const totals = resolveSampleTotals(
+			s.sample,
+			carryAt(run.id, s.ts, s.sample.processes),
+		);
+		const window: WindowInput = {
+			ts: s.ts,
+			awakeMs,
+			gap,
+			totals,
+			rendererStale: s.sample.rendererStale,
+		};
+		// Lazy: the typical baseline is a DB scan that window-only callers skip.
+		const engineInput = (): EngineSampleInput => ({
+			ts: s.ts,
+			gap,
+			sample: s.sample,
+			totals,
+			windows: run.windows,
+			nowAwakeMs: awakeMs,
+			typical: typicalFor(run, awakeMs),
+		});
+		return { window, engineInput };
+	}
+
+	// ---- writes ---------------------------------------------------------
+
+	function persistWindow(runId: string, w: AppMemoryWindow): void {
+		const eventId = `memwin_${runId}_${w.windowIndex}`;
+		const wrote = insertObservation(db, {
+			eventId,
+			kind: "app.memory.window",
+			source: "app",
+			origin: "app-managed",
+			tsPrecision: "derived",
+			eventTs: w.tsStart,
+			parserVersion: 1,
+			schemaVersion: 1,
+			ingestedAt: deps.now(),
+			subjectId: null,
+			appRunId: runId,
+			payload: w,
+		});
+		if (!wrote) {
+			db.prepare(
+				"UPDATE observations SET payload = ?, event_ts = ? WHERE event_id = ?",
+			).run(
+				JSON.stringify(AppMemoryWindowPayload.parse(w)),
+				w.tsStart,
+				eventId,
+			);
+		}
+	}
+
+	function addToWindows(run: RunState, input: WindowInput): void {
+		const closed = run.acc.add(input);
+		if (closed.length > 0) run.pending = [input];
+		else run.pending.push(input);
+		for (const w of closed) {
+			persistWindow(run.id, w);
+			run.windows.push(w);
+		}
+		run.applied.add(input.ts);
+	}
+
+	function closeInProgress(run: RunState): void {
+		const w = run.acc.closeOnSuspend();
+		run.pending = [];
+		if (!w) return;
+		persistWindow(run.id, w);
+		run.windows.push(w);
+	}
+
+	function mergeLate(run: RunState, input: WindowInput): void {
+		run.applied.add(input.ts);
+		if (run.acc.mergeLate(input) === "in-progress") {
+			run.pending.push(input);
+			return;
+		}
+		const i = run.windows.findIndex(
+			(w) => w.tsStart <= input.ts && input.ts <= w.tsEnd,
+		);
+		if (i !== -1) {
+			const merged = mergeLateSample(run.windows[i]!, input);
+			if (!merged) return;
+			persistWindow(run.id, merged);
+			run.windows[i] = merged;
+			return;
+		}
+		// Own partial window; the in-progress window moves to the next index.
+		const index = run.acc.nextIndex();
+		const own = lateSampleWindow(input, index);
+		persistWindow(run.id, own);
+		run.windows.push(own);
+		run.acc = createWindowAccumulator(run.id, index + 1);
+		run.acc.reopen(run.pending);
+	}
+
+	function logTransition(
+		t: Pick<Transition, "event" | "finding" | "context">,
+		ts: number,
+	): void {
+		const f = t.finding;
+		log.append({
+			ts,
+			event: t.event,
+			findingId: f.findingId,
+			rule: f.rule,
+			severity: f.severity,
+			appRunId: f.appRunId,
+			process: f.process,
+			evidence: f.evidence,
+			context: t.context,
+		});
+	}
+
+	function emit(transitions: Transition[], ts: number): void {
+		for (const t of transitions) {
+			upsertFinding(db, t.finding);
+			logTransition(t, ts);
+		}
+		postStatus();
+	}
+
+	function postStatus(): void {
+		const status = engine.status();
+		const key = JSON.stringify(status);
+		if (key === lastStatus) return;
+		lastStatus = key;
+		deps.post({ kind: "memoryStatus", status });
+	}
+
+	function monitorLine(appRunId: string, detail: MonitorDetail): void {
+		log.append({ ts: deps.now(), event: "monitor", appRunId, detail });
+	}
+
+	// ---- run state ------------------------------------------------------
+
+	/** Rebuilds a run from the DB, applying every stored sample no window holds. */
+	function loadRun(
+		runId: string,
+		firstTs: number,
+		skipTs: number | null,
+	): RunState {
+		const windows = (
+			db
+				.prepare(
+					"SELECT payload FROM observations WHERE kind = 'app.memory.window' AND app_run_id = ?",
+				)
+				.all(runId) as { payload: string }[]
+		).map((r) => JSON.parse(r.payload) as AppMemoryWindow);
+		let next = 0;
+		let lastEnd = Number.NEGATIVE_INFINITY;
+		for (const w of windows) {
+			next = Math.max(next, w.windowIndex + 1);
+			lastEnd = Math.max(lastEnd, w.tsEnd);
+		}
+		const run = newRun(runId, firstTs, next);
+		run.windows = windows;
+		for (const w of windows) for (const ts of w.sampleTs) run.applied.add(ts);
+		const { tracker, gaps } = freshTracker(runId, skipTs);
+		run.tracker = tracker;
+		run.ended = tracker.ended();
+
+		const missing = rawSamples(runId).filter(
+			(s) => s.ts !== skipTs && !run.applied.has(s.ts),
+		);
+		for (const s of missing.filter((m) => m.ts > lastEnd)) {
+			addToWindows(
+				run,
+				inputs(run, s, gaps.get(s.ts) ?? false, tracker.awakeAt(s.ts)).window,
+			);
+		}
+		for (const s of missing.filter((m) => m.ts <= lastEnd)) {
+			mergeLate(run, inputs(run, s, false, tracker.awakeAt(s.ts)).window);
+		}
+		for (const ts of run.applied) run.newestTs = Math.max(run.newestTs, ts);
+
+		const probes = db
+			.prepare(
+				`SELECT MAX(event_ts) AS last, MAX(json_extract(payload, '$.failed')) AS failed
+				FROM observations WHERE kind = 'app.memory.footprint' AND app_run_id = ?`,
+			)
+			.get(runId) as { last: number | null; failed: number | null };
+		run.lastProbeTs = probes.last;
+		run.probeFailureLogged = probes.failed === 1;
+		return run;
+	}
+
+	/** Silent engine rebuild: open findings plus the last 60 min of stored samples, in ts order. */
+	function restoreEngine(run: RunState, skipTs: number | null = null): void {
+		const { tracker, gaps } = freshTracker(run.id, skipTs);
+		run.tracker = tracker;
+		const recent = new Map<number, RawSample>();
+		for (const s of rawSamples(run.id, run.newestTs - RESTORE_MS)) {
+			if (run.applied.has(s.ts)) recent.set(s.ts, s);
+		}
+		const replay = [...recent.values()]
+			.sort((a, b) => a.ts - b.ts)
+			.map((s) =>
+				inputs(
+					run,
+					s,
+					gaps.get(s.ts) ?? false,
+					tracker.awakeAt(s.ts),
+				).engineInput(),
+			);
+		engine.restore(loadOpenFindings(db, run.id), replay);
+	}
+
+	function endRun(run: RunState, ts: number): void {
+		closeInProgress(run);
+		run.ended = true;
+		ended.add(run.id);
+		emit(engine.onRunEnd(ts), ts);
+	}
+
+	function runFor(runId: string, ts: number): RunState | null {
+		if (current?.id === runId) return current.ended ? null : current;
+		if (ended.has(runId) || (current && ts <= current.firstTs)) return null;
+		if (current && !current.ended) endRun(current, ts);
+		current = newRun(runId, ts);
+		engine = createRuleEngine({ appRunId: runId });
+		return current;
+	}
+
+	function rebuild(skipTs: number | null): void {
+		current = null;
+		engine = createRuleEngine({ appRunId: "" });
+		const runs = db
+			.prepare(
+				`SELECT app_run_id AS appRunId,
+					COALESCE(MIN(CASE WHEN kind IN (${EVENT_KINDS}) THEN event_ts END), MIN(event_ts)) AS firstTs,
+					MAX(CASE WHEN kind = 'app.memory.run-end' THEN event_ts END) AS runEndTs
+				FROM observations WHERE kind IN (${KIND_LIST}) AND app_run_id IS NOT NULL
+				GROUP BY app_run_id`,
+			)
+			.all() as {
+			appRunId: string;
+			firstTs: number;
+			runEndTs: number | null;
+		}[];
+		const ends = runEndsFor(
+			runs.map((r) => ({ ...r, hasRunEnd: r.runEndTs !== null })),
+		);
+		ended = new Set();
+		for (const r of runs) {
+			if (ends.get(r.appRunId) === "open") {
+				current = loadRun(r.appRunId, r.firstTs, skipTs);
+				engine = createRuleEngine({ appRunId: r.appRunId });
+				restoreEngine(current, skipTs);
+				continue;
+			}
+			ended.add(r.appRunId);
+			// A crash is learned from the successor's first observation.
+			const endTs =
+				r.runEndTs ??
+				Math.min(
+					...runs.filter((o) => o.firstTs > r.firstTs).map((o) => o.firstTs),
+				);
+			finalizeEnded(r.appRunId, r.firstTs, endTs);
+		}
+		dirty = false;
+		postStatus();
+	}
+
+	/** Persists an ended run's unwindowed samples, then resolves its open findings. */
+	function finalizeEnded(runId: string, firstTs: number, endTs: number): void {
+		const open = loadOpenFindings(db, runId);
+		const hasRaw = db
+			.prepare(
+				"SELECT 1 FROM observations WHERE kind = 'app.memory' AND app_run_id = ? LIMIT 1",
+			)
+			.get(runId);
+		if (hasRaw) closeInProgress(loadRun(runId, firstTs, null));
+		for (const f of open) {
+			const finding: Finding = { ...f, state: "resolved" };
+			upsertFinding(db, finding);
+			logTransition(
+				{ event: "resolved", finding, context: EMPTY_CONTEXT },
+				endTs,
+			);
+		}
+	}
+
+	// ---- sample paths ---------------------------------------------------
+
+	function applyInOrder(run: RunState, s: RawSample): void {
+		const { gap, awakeMs } = run.tracker.push({ kind: "sample", ts: s.ts });
+		const { window, engineInput } = inputs(run, s, gap, awakeMs);
+		addToWindows(run, window);
+		run.newestTs = s.ts;
+		const transitions = engine.onSample(engineInput());
+		for (const f of engine.open()) upsertFinding(db, f);
+		emit(transitions, s.ts);
+		maybeProbe(run, s);
+	}
+
+	function applyLate(run: RunState, s: RawSample): void {
+		mergeLate(run, inputs(run, s, false, run.tracker.awakeAt(s.ts)).window);
+		if (s.ts >= run.newestTs - RESTORE_MS) restoreEngine(run);
+	}
+
+	function maybeProbe(run: RunState, s: RawSample): void {
+		if (!MEMORY_RULES.footprintEnabled) return;
+		if (
+			run.lastProbeTs !== null &&
+			s.ts - run.lastProbeTs < MEMORY_RULES.footprintEveryMs
+		) {
+			return;
+		}
+		run.lastProbeTs = s.ts;
+		const procs = probePids(s.sample);
+		void deps
+			.runFootprint(procs.map((p) => p.pid))
+			.then((outcome) => {
+				insertObservation(db, {
+					eventId: `memfp_${run.id}_${s.ts}`,
+					kind: "app.memory.footprint",
+					source: "app",
+					origin: "app-managed",
+					tsPrecision: "exact",
+					eventTs: s.ts,
+					parserVersion: 1,
+					schemaVersion: 1,
+					ingestedAt: deps.now(),
+					subjectId: null,
+					appRunId: run.id,
+					payload: {
+						v: 1,
+						results: outcome.ok
+							? outcome.results.map((r) => ({
+									pid: r.pid,
+									type: procs.find((p) => p.pid === r.pid)?.type ?? "Unknown",
+									footprintBytes: r.footprintBytes,
+								}))
+							: [],
+						failed: !outcome.ok,
+					},
+				});
+				if (!outcome.ok && !run.probeFailureLogged) {
+					run.probeFailureLogged = true;
+					monitorLine(run.id, {
+						source: "footprint",
+						message: `footprint ${outcome.reason}; GPU/helpers approximate`,
+					});
+				}
+			})
+			.catch(() => {
+				// best-effort: the next probe retries
+			});
+	}
+
+	function applyObservation(obs: ObservationInput, wrote: boolean): void {
+		const runId = obs.appRunId;
+		const ts = obs.eventTs;
+		const marker = MARKERS[obs.kind];
+		if (
+			!wrote ||
+			!runId ||
+			ts === null ||
+			(obs.kind !== "app.memory" && !marker)
+		)
+			return;
+		const run = runFor(runId, ts);
+		if (!run) return;
+		if (marker) {
+			run.tracker.push({ kind: marker, ts });
+			if (marker === "suspend") closeInProgress(run);
+			if (marker === "run-end") endRun(run, ts);
+			return;
+		}
+		if (run.applied.has(ts)) return;
+		const s = { ts, sample: obs.payload as unknown as AppMemory };
+		if (ts > run.newestTs) applyInOrder(run, s);
+		else applyLate(run, s);
+	}
+
+	return {
+		boot(): void {
+			rebuild(null);
+		},
+		ingest(obs: ObservationInput): boolean {
+			if (obs.kind !== "app.memory" || !obs.appRunId || obs.eventTs === null)
+				return true;
+			return !isRepresented(db, obs.appRunId, obs.eventTs);
+		},
+		apply(obs: ObservationInput, wrote: boolean): void {
+			try {
+				// A newly written sample is left out of the rebuild and applied below.
+				if (dirty) {
+					rebuild(wrote && obs.kind === "app.memory" ? obs.eventTs : null);
+				}
+				applyObservation(obs, wrote);
+			} catch (e) {
+				dirty = true;
+				throw e;
+			}
+		},
+		hourly(): void {
+			const result = thinMemory(db, deps.now(), (runId, ts) =>
+				carryAt(runId, ts, null),
+			);
+			if (result.failed > 0) {
+				monitorLine(current?.id ?? "", {
+					source: "worker",
+					message: `thinning kept ${result.failed} bucket(s) raw after errors`,
+				});
+			}
+		},
+		ack(id: string): void {
+			const ts = deps.now();
+			const t = engine.acknowledge(id, ts);
+			if (t) {
+				upsertFinding(db, t.finding);
+				logTransition(t, ts);
+			} else {
+				const finding = ackFinding(db, id, ts);
+				if (!finding || finding.acknowledgedAt !== ts) return;
+				logTransition(
+					{ event: "acknowledged", finding, context: EMPTY_CONTEXT },
+					ts,
+				);
+			}
+			postStatus();
+		},
+		monitor(detail: MonitorDetail): void {
+			monitorLine(current?.id ?? "", detail);
+		},
+		seedFindingForTest(): void {
+			const ts = deps.now();
+			const appRunId = current?.id ?? "e2e-seed";
+			const key = {
+				rule: "orphan-terminal",
+				process: "main",
+				subject: "e2e-seed",
+			} as const;
+			const finding: Finding = {
+				findingId: findingId(appRunId, key, ts),
+				appRunId,
+				...key,
+				severity: "critical",
+				state: "open",
+				firstSeen: ts,
+				lastSeen: ts,
+				acknowledgedAt: null,
+				evidence: { sessionId: key.subject, side: key.process },
+			};
+			upsertFinding(db, finding);
+			if (current) restoreEngine(current);
+			else engine.restore([finding], []);
+			logTransition({ event: "open", finding, context: EMPTY_CONTEXT }, ts);
+			postStatus();
+		},
+	};
+}
