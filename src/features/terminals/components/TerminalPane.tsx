@@ -12,7 +12,10 @@ import {
 	terminalRegistry,
 	type AttachHandle,
 } from "../logic/terminal-registry";
-import { syncViewportFromBuffer } from "../logic/xterm-viewport-sync";
+import {
+	clearStaleScrollIgnore,
+	syncViewportFromBuffer,
+} from "../logic/xterm-viewport-sync";
 import { usePhoneWatchState } from "../hooks/use-phone-watch-state";
 import { PhoneWatchChip } from "./PhoneWatchChip";
 import { PhoneWatchPleat } from "./PhoneWatchPleat";
@@ -195,6 +198,9 @@ export function TerminalPane({
 				// Belt-and-braces for a callback in flight in the same frame as a hide.
 				if (!visibleRef.current || !terminalRegistry.isCurrent(handle)) return;
 				const { term, fitAddon } = handle;
+				// Before the fit: a resizing fit's own scrollTop write must keep
+				// the flag it sets for the scroll event it fires.
+				clearStaleScrollIgnore(term);
 				fitPreservingScroll(term, fitAddon);
 				if (isLiveRef.current) {
 					terminals

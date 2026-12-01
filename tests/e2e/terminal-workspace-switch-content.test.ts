@@ -765,6 +765,54 @@ test("viewport DOM sync after switch", async () => {
 	expect(await topLine(s1)).not.toMatch(/^LINE-00000 /);
 });
 
+test("scrolled-up viewport survives a remount into a differently sized slot", async () => {
+	test.setTimeout(120_000);
+	const s1 = state.s1;
+	const paneGeometry = async () => ({
+		cols: await paneFor(s1).getAttribute("data-terminal-cols"),
+		rows: await paneFor(s1).getAttribute("data-terminal-rows"),
+	});
+	// The flood from the previous test is still on screen, scrolled up.
+	const { rowHeight } = await viewportDom(s1);
+	await wheelOverPane(s1, -15 * rowHeight);
+	await page.waitForTimeout(300);
+	const recorded = await topLine(s1);
+	const bottomTop =
+		6_599 - Number(await paneFor(s1).getAttribute("data-terminal-rows")) + 2;
+	expect(lineNumber(recorded)).toBeLessThan(bottomTop);
+	const size = await windowSize();
+	const smaller = { width: size.width - 120, height: size.height - 90 };
+	const original = await paneGeometry();
+
+	// Reference: the same resize applied to the mounted, visible pane. Reflow of
+	// the wrapped lines above can move the top line; whatever it does is the
+	// expectation for the remount.
+	await setWindowSize(smaller.width, smaller.height);
+	await expect.poll(paneGeometry, { timeout: 10_000 }).not.toEqual(original);
+	await page.waitForTimeout(300);
+	const reference = await topLine(s1);
+	await setWindowSize(size.width, size.height);
+	await expect.poll(paneGeometry, { timeout: 10_000 }).toEqual(original);
+	await expect.poll(() => topLine(s1), { timeout: 5_000 }).toBe(recorded);
+
+	// Remount: change the slot size while main's panes are unmounted.
+	await sessionRoundTrip(() => setWindowSize(smaller.width, smaller.height));
+	await expect(paneFor(s1)).toBeVisible({ timeout: 10_000 });
+	await expect.poll(paneGeometry, { timeout: 10_000 }).not.toEqual(original);
+	await page.waitForTimeout(300);
+
+	// Same top line as the mounted reference, i.e. not jumped to the bottom.
+	expect(await topLine(s1)).toBe(reference);
+	const referenceN = lineNumber(reference)!;
+	expect(referenceN).toBeLessThan(bottomTop - 5);
+	// The wheel still moves one line from there.
+	await wheelOverPane(s1, rowHeight);
+	await expect
+		.poll(async () => lineNumber(await topLine(s1)), { timeout: 5_000 })
+		.toBe(referenceN + 1);
+	await setWindowSize(size.width, size.height);
+});
+
 test("inline output over 256 KiB keeps its earliest lines after a round-trip", async () => {
 	test.setTimeout(120_000);
 	const s1 = state.s1;
@@ -838,6 +886,10 @@ test("output while away past retention keeps the reference viewport rule", async
 	// the last is the cursor row, the one before it the final flood line. The
 	// recorded line (from the earlier flood) was trimmed, so the expected top
 	// line is the first retained one.
+	// data-terminal-rows appears only once the remounted pane has measured.
+	await expect(paneFor(s1)).toHaveAttribute("data-terminal-rows", /^\d+$/, {
+		timeout: 10_000,
+	});
 	const rows = Number(await paneFor(s1).getAttribute("data-terminal-rows"));
 	const lastLine = PAST_START + PAST_COUNT - 1;
 	const firstRetained = lastLine - (SCROLLBACK_ROWS + rows - 2);

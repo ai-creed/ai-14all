@@ -5,7 +5,10 @@ import {
 } from "./helpers/xterm-jsdom";
 import { Terminal } from "xterm";
 import { describe, expect, it, vi } from "vitest";
-import { syncViewportFromBuffer } from "../../../src/features/terminals/logic/xterm-viewport-sync";
+import {
+	clearStaleScrollIgnore,
+	syncViewportFromBuffer,
+} from "../../../src/features/terminals/logic/xterm-viewport-sync";
 
 type CoreWithViewport = {
 	_core: { viewport: { reset(): void; _ignoreNextScrollEvent: boolean } };
@@ -43,13 +46,30 @@ describe("syncViewportFromBuffer", () => {
 	// While parked or hidden, syncScrollArea sets the flag before assigning
 	// scrollTop, but a display:none element fires no scroll event to consume
 	// it. A stale flag would swallow the user's first wheel scroll after show.
-	it("clears a stale ignore-next-scroll flag left from the hidden period", async () => {
+	it("clearStaleScrollIgnore clears a stale flag left from the hidden period", async () => {
+		const term = makeReferenceTerminal({ cols: 80, rows: 24, scrollback: 100 });
+		const viewport = (term as unknown as CoreWithViewport)._core.viewport;
+		viewport._ignoreNextScrollEvent = true;
+		clearStaleScrollIgnore(term);
+		expect(viewport._ignoreNextScrollEvent).toBe(false);
+		await disposeAfterRender(term);
+	});
+
+	// A fit that resizes the now-visible terminal writes scrollTop and sets the
+	// flag for the scroll event that write will fire; the resync must keep it.
+	it("syncViewportFromBuffer keeps a flag set by a fit-time scrollTop write", async () => {
 		const term = makeReferenceTerminal({ cols: 80, rows: 24, scrollback: 100 });
 		const viewport = (term as unknown as CoreWithViewport)._core.viewport;
 		viewport._ignoreNextScrollEvent = true;
 		syncViewportFromBuffer(term);
-		expect(viewport._ignoreNextScrollEvent).toBe(false);
+		expect(viewport._ignoreNextScrollEvent).toBe(true);
 		await disposeAfterRender(term);
+	});
+
+	it("clearStaleScrollIgnore is a no-op when the terminal has no viewport", () => {
+		const term = new Terminal();
+		expect(() => clearStaleScrollIgnore(term)).not.toThrow();
+		term.dispose();
 	});
 
 	it("is a no-op when the terminal has no viewport (never opened)", () => {

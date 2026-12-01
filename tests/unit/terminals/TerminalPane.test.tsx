@@ -68,7 +68,12 @@ const {
 		scrollToBottom: xtermScrollToBottomMock,
 		scrollLines: xtermScrollLinesMock,
 		dispose: xtermDisposeMock,
-		_core: { viewport: { reset: viewportResetMock } },
+		_core: {
+			viewport: {
+				reset: viewportResetMock,
+				_ignoreNextScrollEvent: false,
+			},
+		},
 	};
 	const measureRuns: Array<() => void> = [];
 	const measureCancels: Array<ReturnType<typeof vi.fn>> = [];
@@ -241,6 +246,7 @@ describe("TerminalPane", () => {
 		fakeTerm.options = {};
 		fakeTerm.cols = 80;
 		fakeTerm.rows = 24;
+		fakeTerm._core.viewport._ignoreNextScrollEvent = false;
 		xtermBufferMock.active = { viewportY: 100, baseY: 100, cursorY: 23 };
 		fitMock.mockReset();
 		isCurrentMock.mockReturnValue(true);
@@ -390,6 +396,24 @@ describe("TerminalPane", () => {
 
 		expect(root.getAttribute("data-terminal-cols")).toBe("80");
 		expect(root.getAttribute("data-terminal-rows")).toBe("24");
+	});
+
+	it("measured clears a stale scroll-ignore flag before the fit, so a fit-time write re-arms it", () => {
+		renderPane();
+		const viewport = fakeTerm._core.viewport;
+		viewport._ignoreNextScrollEvent = true;
+		const flagAtFit: boolean[] = [];
+		fitMock.mockImplementation(() => {
+			flagAtFit.push(viewport._ignoreNextScrollEvent);
+			// A resize writes scrollTop on the visible element and arms the flag.
+			viewport._ignoreNextScrollEvent = true;
+		});
+
+		runLatestMeasure();
+
+		expect(flagAtFit).toEqual([false]);
+		expect(viewport._ignoreNextScrollEvent).toBe(true);
+		expect(viewportResetMock).toHaveBeenCalledTimes(1);
 	});
 
 	it("ResizeObserver fit refreshes data-terminal-cols and data-terminal-rows", () => {
