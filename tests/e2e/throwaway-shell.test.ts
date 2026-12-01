@@ -258,7 +258,8 @@ test.describe.serial("Throwaway shell", () => {
 		test.setTimeout(90_000);
 		await spawnFloatingShell();
 		const pill: Locator = allPills().first();
-		await typeInPopover("echo BYE_FLOAT; exit");
+		// printf, so the marker appears only in the output, never in the typed input.
+		await typeInPopover("printf 'BYE_%s\\n' FLOAT; exit");
 
 		// The shell exits; popover lingers showing the final output, and the pill
 		// reflects the exited (not running) state.
@@ -269,7 +270,7 @@ test.describe.serial("Throwaway shell", () => {
 			timeout: 15_000,
 		});
 
-		// Minimize then re-expand: the retained replay buffer repopulates the pane.
+		// Minimize then re-expand: the registry keeps the same terminal across the remount.
 		await page.getByTestId("floating-shell-minimize").click();
 		await expect(popover()).toHaveCount(0, { timeout: 10_000 });
 		await allPills().first().getByRole("button").first().click();

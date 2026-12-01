@@ -112,16 +112,23 @@ test.describe.serial("Multi-workspace fast-switch", () => {
 				.locator(".shell-terminal-slot:not(.shell-terminal-slot--empty)")
 				.first(),
 		).toBeVisible({ timeout: 15_000 });
-		await expect(page.locator(".xterm")).toHaveCount(1, { timeout: 10_000 });
+		await expect(page.locator("[data-terminal-session-id] .xterm")).toHaveCount(
+			1,
+			{ timeout: 10_000 },
+		);
 
 		// Type something in the terminal so there's a recognisable line to assert later
-		const textarea = page.locator(".xterm-helper-textarea");
+		const textarea = page.locator(
+			"[data-terminal-session-id] .xterm-helper-textarea",
+		);
 		await textarea.waitFor({ state: "attached" });
 		await textarea.focus();
 		await page.keyboard.type("echo workspace-switch-test");
 		await page.keyboard.press("Enter");
 		await expect(
-			page.locator(".xterm-accessibility-tree").first(),
+			page
+				.locator("[data-terminal-session-id] .xterm-accessibility-tree")
+				.first(),
 		).toContainText("workspace-switch-test", { timeout: 10_000 });
 
 		// Open repo B as second workspace from sidebar footer modal.

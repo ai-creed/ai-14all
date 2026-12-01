@@ -77,7 +77,10 @@ test.describe.serial("Cumulative flow — Phase 2", () => {
 
 		await expect(terminalTabs).toHaveCount(2, { timeout: 10_000 });
 		await terminalTabs.nth(1).click();
-		await expect(page.locator(".xterm")).toHaveCount(2, { timeout: 10_000 });
+		await expect(page.locator("[data-terminal-session-id] .xterm")).toHaveCount(
+			2,
+			{ timeout: 10_000 },
+		);
 	});
 
 	test("switches worktrees and restores the per-session note", async () => {
