@@ -762,6 +762,8 @@ export function registerIpcHandlers(
 	// --- Insights capture ---
 
 	if (insightsHost) {
+		// Captured once: webContents.id throws after the window is destroyed.
+		const mainWebContentsId = mainWindow.webContents.id;
 		// The handler persists the requested sub-setting then derives effective
 		// consent from the WRITTEN settings — it never forwards the raw renderer
 		// boolean to the host (§7.2 master kill).
@@ -777,7 +779,7 @@ export function registerIpcHandlers(
 			insightsMemory
 				? {
 						classifySender: (id) =>
-							id === mainWindow.webContents.id
+							id === mainWebContentsId
 								? "main-window"
 								: id === insightsMemory.insightsWindows.webContentsId()
 									? "insights-window"
