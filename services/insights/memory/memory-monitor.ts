@@ -663,14 +663,23 @@ export function createMemoryMonitor(deps: {
 
 	return {
 		boot(): void {
-			rebuild(null);
+			if (deps.readOnly) return;
+			try {
+				rebuild(null);
+			} catch (e) {
+				// The next apply re-runs boot (Plan decision 7).
+				dirty = true;
+				throw e;
+			}
 		},
 		ingest(obs: ObservationInput): boolean {
+			if (deps.readOnly) return false;
 			if (obs.kind !== "app.memory" || !obs.appRunId || obs.eventTs === null)
 				return true;
 			return !isRepresented(db, obs.appRunId, obs.eventTs);
 		},
 		apply(obs: ObservationInput, wrote: boolean): void {
+			if (deps.readOnly) return;
 			try {
 				// A newly written sample is left out of the rebuild and applied below.
 				if (dirty) {
@@ -683,6 +692,7 @@ export function createMemoryMonitor(deps: {
 			}
 		},
 		hourly(): void {
+			if (deps.readOnly) return;
 			const result = thinMemory(db, deps.now(), (runId, ts) =>
 				carryAt(runId, ts, null),
 			);
@@ -694,6 +704,7 @@ export function createMemoryMonitor(deps: {
 			}
 		},
 		ack(id: string): void {
+			if (deps.readOnly) return;
 			const ts = deps.now();
 			const seed = seeded.find((f) => f.findingId === id);
 			const t = seed ? null : engine.acknowledge(id, ts);
@@ -723,9 +734,11 @@ export function createMemoryMonitor(deps: {
 			postStatus();
 		},
 		monitor(detail: MemoryMonitorDetail): void {
+			if (deps.readOnly) return;
 			monitorLine(current?.id ?? "", detail);
 		},
 		seedFindingForTest(): void {
+			if (deps.readOnly) return;
 			const ts = deps.now();
 			const appRunId = current?.id ?? "e2e-seed";
 			const key = {
