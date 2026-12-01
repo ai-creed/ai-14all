@@ -160,12 +160,24 @@ describe("MemoryRunChart", () => {
 		expect(screen.queryAllByRole("option")).toHaveLength(0);
 	});
 
-	it("has an aria-label summary on the chart", () => {
-		renderChart();
-		const chart = screen.getByRole("img");
+	it("names the focusable chart with its summary", () => {
+		const { container } = renderChart();
+		const chart = screen.getByRole("group", { name: /app memory/i });
+		expect(chart).toBe(container.querySelector(".mem-chart-wrap"));
 		expect(chart.getAttribute("aria-label")).toMatch(
-			/app memory.*900 MB.*peak 900 MB.*2 findings/i,
+			/app memory.*900 MB.*peak 900 MB.*2 findings in view/i,
 		);
+	});
+
+	it("counts only the findings marked in view", () => {
+		renderChart({
+			findings: [...findings, finding("f0", "warning", LAUNCH - H)],
+		});
+		expect(
+			screen
+				.getByRole("group", { name: /app memory/i })
+				.getAttribute("aria-label"),
+		).toMatch(/2 findings in view/);
 	});
 
 	it("shows a crosshair tooltip with total and terminals est. on keyboard focus", () => {

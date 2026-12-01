@@ -247,7 +247,7 @@ function ChartPlot({
 		`App memory over ${RANGE_PHRASE[range]}: now ${formatBytes(last.total)}, ` +
 		`peak ${formatBytes(peak)}, terminals est. ${formatBytes(last.terminalsEst)}, ` +
 		`electron baseline ${formatBytes(baselineBytes)}, ` +
-		`${findings.length} ${findings.length === 1 ? "finding" : "findings"}`;
+		`${markers.length} ${markers.length === 1 ? "finding" : "findings"} in view`;
 
 	const onMouseMove = (e: React.MouseEvent) => {
 		const rect = svgRef.current?.getBoundingClientRect();
@@ -284,9 +284,12 @@ function ChartPlot({
 
 	return (
 		<>
-			{/* Focusable so the arrow keys can drive the crosshair tooltip. */}
+			{/* Focusable so the arrow keys can drive the crosshair tooltip; the
+			    focus target carries the chart summary as its accessible name. */}
 			<div
 				className="mem-chart-wrap"
+				role="group"
+				aria-label={label}
 				tabIndex={0}
 				onMouseMove={onMouseMove}
 				onMouseLeave={() => setHover(null)}
@@ -298,8 +301,7 @@ function ChartPlot({
 					className="mem-chart"
 					viewBox={`0 0 ${W} ${H}`}
 					preserveAspectRatio="none"
-					role="img"
-					aria-label={label}
+					aria-hidden="true"
 				>
 					{[1, 2, 3, 4].map((k) => (
 						<line
