@@ -225,7 +225,10 @@ function findingCounts(
 	return out;
 }
 
-/** Every run with stored memory observations, newest launch first. */
+/**
+ * Every run with stored memory observations, newest launch first. An open
+ * run's `awakeMs` ends at its last stored event; `nowMs` is not used.
+ */
 export function memoryRuns(
 	db: Database.Database,
 	_nowMs: number,
@@ -386,18 +389,25 @@ function terminalRows(
 		}
 	}
 	return [...latest]
-		.map(([k, t]) => ({
-			sessionId: t.sessionId,
-			side: t.side,
-			processSessionId: t.processSessionId,
-			workspaceId: t.workspaceId,
-			worktreeId: t.worktreeId,
-			provider: t.provider,
-			state: orphans.has(k) ? "orphan" : t.state,
-			rows: t.rows,
-			estLast: t.estLast,
-			deltaRun: t.estLast - (earliest.get(k)?.estFirst ?? t.estLast),
-		}))
+		.map(
+			([k, t]): MemoryTerminalRow => ({
+				sessionId: t.sessionId,
+				side: t.side,
+				processSessionId: t.processSessionId,
+				workspaceId: t.workspaceId,
+				worktreeId: t.worktreeId,
+				provider: t.provider,
+				// Orphan only when an open finding confirms it; the sampled state is a single-sample signal.
+				state: orphans.has(k)
+					? "orphan"
+					: t.state === "orphan"
+						? "exited"
+						: t.state,
+				rows: t.rows,
+				estLast: t.estLast,
+				deltaRun: t.estLast - (earliest.get(k)?.estFirst ?? t.estLast),
+			}),
+		)
 		.sort(
 			(a, b) =>
 				b.estLast - a.estLast ||

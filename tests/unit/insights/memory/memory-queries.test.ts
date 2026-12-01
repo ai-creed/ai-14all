@@ -203,6 +203,43 @@ describe("memorySeries", () => {
 		expect(terminals.find((t) => t.side === "main")?.state).toBe("orphan");
 		expect(terminals.find((t) => t.side === "renderer")?.state).toBe("live");
 	});
+
+	it("reports a removed or unadopted terminal as exited without an open finding", () => {
+		const removed = {
+			...sampleFixture().mainWindow!,
+			entries: sampleFixture().mainWindow!.entries!.map((e) => ({
+				...e,
+				removed: true,
+			})),
+		};
+		sample(RUN, NOW - 30_000, {
+			mainMirrors: [mirrorRecord({ live: false, adopted: false })],
+			mainWindow: removed,
+		});
+		upsertFinding(db, finding({ state: "resolved" }));
+		const { terminals } = memorySeries(db, RUN, "run", NOW);
+		expect(terminals.map((t) => [t.side, t.state])).toEqual([
+			["main", "exited"],
+			["renderer", "exited"],
+		]);
+	});
+
+	it("reports an aggregate's orphan stateLast as exited without an open finding", () => {
+		sample(RUN, B0 + 1_000, {
+			mainMirrors: [mirrorRecord({ live: false, adopted: false })],
+		});
+		thinMemory(db, NOW, () => new Map());
+		const { terminals } = memorySeries(db, RUN, "run", NOW);
+		expect(terminals.find((t) => t.side === "main")?.state).toBe("exited");
+	});
+
+	it("marks an aggregate point renderer-stale when no sample carried a renderer value", () => {
+		sample(RUN, B0 + 1_000, { rendererStale: true });
+		thinMemory(db, NOW, () => new Map());
+		expect(memorySeries(db, RUN, "run", NOW).points[0].rendererStale).toBe(
+			true,
+		);
+	});
 });
 
 describe("memoryRuns", () => {
