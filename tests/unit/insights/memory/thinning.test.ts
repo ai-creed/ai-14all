@@ -100,7 +100,12 @@ describe("thinMemory", () => {
 
 		const result = thinMemory(d, NOW, noCarry);
 
-		expect(result).toEqual({ created: 1, merged: 0, droppedRepresented: 0 });
+		expect(result).toEqual({
+			created: 1,
+			merged: 0,
+			droppedRepresented: 0,
+			failed: 0,
+		});
 		const agg = onlyAgg(d);
 		const term = agg.terminals.find((t) => t.side === "main");
 		expect(term).toMatchObject({
@@ -134,6 +139,7 @@ describe("thinMemory", () => {
 			created: 0,
 			merged: 0,
 			droppedRepresented: 0,
+			failed: 0,
 		});
 		expect(aggRows(d)).toEqual(first);
 		expect(rawCount(d)).toBe(1);
@@ -181,7 +187,12 @@ describe("thinMemory", () => {
 		insertRaw(d, B0 + 90_000, withMainBytes(500_000_000));
 		const result = thinMemory(d, NOW, noCarry);
 
-		expect(result).toEqual({ created: 0, merged: 1, droppedRepresented: 0 });
+		expect(result).toEqual({
+			created: 0,
+			merged: 1,
+			droppedRepresented: 0,
+			failed: 0,
+		});
 		const agg = onlyAgg(d);
 		expect(agg.samples).toBe(4);
 		expect(agg.sampleTs).toEqual([
@@ -209,7 +220,12 @@ describe("thinMemory", () => {
 		insertRaw(d, B0 + 60_000, withMainBytes(110_000_000));
 		const result = thinMemory(d, NOW, noCarry);
 
-		expect(result).toEqual({ created: 0, merged: 0, droppedRepresented: 1 });
+		expect(result).toEqual({
+			created: 0,
+			merged: 0,
+			droppedRepresented: 1,
+			failed: 0,
+		});
 		expect(aggRows(d)[0].payload).toBe(before);
 		expect(rawCount(d)).toBe(0);
 	});
@@ -222,8 +238,61 @@ describe("thinMemory", () => {
 			WHEN NEW.kind = 'app.memory.agg'
 			BEGIN SELECT RAISE(ABORT, 'forced'); END`);
 
-		expect(() => thinMemory(d, NOW, noCarry)).toThrow(/forced/);
+		expect(thinMemory(d, NOW, noCarry)).toEqual({
+			created: 0,
+			merged: 0,
+			droppedRepresented: 0,
+			failed: 1,
+		});
 		expect(rawCount(d)).toBe(2);
+		expect(aggRows(d)).toHaveLength(0);
+	});
+
+	it("keeps an unparsable bucket's raw rows and thins later buckets", () => {
+		const d = db();
+		const B_PREV = B0 - BUCKET;
+		insertRaw(d, B_PREV + 30_000, sampleFixture());
+		insertRaw(d, B_PREV + 60_000, sampleFixture());
+		d.prepare(
+			"UPDATE observations SET payload = '{not json' WHERE event_ts = ?",
+		).run(B_PREV + 60_000);
+		insertRaw(d, B0 + 30_000, sampleFixture());
+
+		const result = thinMemory(d, NOW, noCarry);
+
+		expect(result).toEqual({
+			created: 1,
+			merged: 0,
+			droppedRepresented: 0,
+			failed: 1,
+		});
+		expect(aggRows(d).map((r) => r.event_id)).toEqual([`memagg_${RUN}_${B0}`]);
+		expect(rawCount(d)).toBe(2);
+	});
+
+	it("treats an aggregate insert that writes nothing as a failure", () => {
+		const d = db();
+		insertRaw(d, B0 + 30_000, sampleFixture());
+		insertObservation(d, {
+			eventId: `memagg_${RUN}_${B0}`,
+			kind: "app.memory.footprint",
+			source: "app",
+			origin: "app-managed",
+			tsPrecision: "exact",
+			eventTs: B0,
+			parserVersion: 1,
+			schemaVersion: 1,
+			ingestedAt: 0,
+			subjectId: null,
+			appRunId: RUN,
+			payload: { v: 1, results: [], failed: false },
+		});
+
+		const result = thinMemory(d, NOW, noCarry);
+
+		expect(result.failed).toBe(1);
+		expect(result.created).toBe(0);
+		expect(rawCount(d)).toBe(1);
 		expect(aggRows(d)).toHaveLength(0);
 	});
 });

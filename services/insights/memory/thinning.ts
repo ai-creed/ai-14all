@@ -24,6 +24,8 @@ export interface ThinResult {
 	created: number;
 	merged: number;
 	droppedRepresented: number;
+	/** Buckets left as raw rows because thinning them threw. */
+	failed: number;
 }
 
 interface RawRow {
@@ -307,7 +309,8 @@ export function isRepresented(
 /**
  * Replaces raw `app.memory` samples in 30-minute buckets wholly older than the
  * raw retention cutoff with one `app.memory.agg` per run and bucket. Each
- * bucket's aggregate write and raw delete share one transaction.
+ * bucket's aggregate write and raw delete share one transaction; a bucket
+ * that fails is counted in `failed` and left raw.
  */
 export function thinMemory(
 	db: Database.Database,
@@ -331,7 +334,12 @@ export function thinMemory(
 		else groups.set(key, [row]);
 	}
 
-	const result: ThinResult = { created: 0, merged: 0, droppedRepresented: 0 };
+	const result: ThinResult = {
+		created: 0,
+		merged: 0,
+		droppedRepresented: 0,
+		failed: 0,
+	};
 	const del = db.prepare("DELETE FROM observations WHERE event_id = ?");
 	const update = db.prepare(
 		"UPDATE observations SET payload = ? WHERE event_id = ?",
@@ -360,7 +368,7 @@ export function thinMemory(
 			merged += 1;
 		}
 		if (!existing) {
-			insertObservation(db, {
+			const wrote = insertObservation(db, {
 				eventId,
 				kind: "app.memory.agg",
 				source: "app",
@@ -374,6 +382,7 @@ export function thinMemory(
 				appRunId,
 				payload: agg,
 			});
+			if (!wrote) throw new Error(`insights: ${eventId} already taken`);
 		} else if (merged > 0) {
 			update.run(JSON.stringify(AppMemoryAggPayload.parse(agg)), eventId);
 		}
@@ -385,8 +394,16 @@ export function thinMemory(
 		};
 	});
 
+	// A bucket that cannot be thinned keeps its raw rows (the transaction rolls
+	// back) and must not block later buckets.
 	for (const group of groups.values()) {
-		const r = thinGroup(group);
+		let r: ReturnType<typeof thinGroup>;
+		try {
+			r = thinGroup(group);
+		} catch {
+			result.failed += 1;
+			continue;
+		}
 		result.created += r.created;
 		result.merged += r.merged;
 		result.droppedRepresented += r.dropped;
