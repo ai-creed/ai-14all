@@ -76,6 +76,9 @@ describe("insights IPC", () => {
 			queryAppTime: vi.fn(),
 			queryAppTimeSeries: vi.fn(),
 			coverageAnchors: vi.fn(),
+			memoryQuery: vi.fn(),
+			memoryAck: vi.fn(),
+			getMemoryStatus: vi.fn(),
 		};
 		const setInsightsEnabled = vi.fn();
 		registerInsightsIpc(asIpc(ipc), host, setInsightsEnabled);
