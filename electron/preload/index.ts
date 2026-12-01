@@ -31,6 +31,7 @@ import type {
 	AgentResumeBridgeReply,
 	AgentResumeBridgeRequest,
 } from "../../shared/contracts/agent-resume-bridge.js";
+import { collectRendererProcessMetrics } from "./renderer-memory-metrics.js";
 import { buildInsightsTestBridge } from "../../shared/models/insights-test-seam.js";
 import {
 	AGENT_RESUME_BRIDGE_READY,
@@ -475,6 +476,22 @@ const api: Ai14AllDesktopApi = {
 				listener(payload);
 			ipcRenderer.on("insights:windowClosed", fn);
 			return () => ipcRenderer.removeListener("insights:windowClosed", fn);
+		},
+		// Metrics are read only inside this call, never on a preload timer.
+		async reportRendererMemory(report) {
+			const metrics = await collectRendererProcessMetrics(process);
+			await ipcRenderer.invoke("insights:reportRendererMemory", {
+				metrics,
+				report,
+			});
+		},
+		openMemory() {
+			return ipcRenderer.invoke("insights:openMemory");
+		},
+		onShowView(listener: (view: "memory") => void) {
+			const fn = (_e: unknown, view: "memory") => listener(view);
+			ipcRenderer.on("insights:showView", fn);
+			return () => ipcRenderer.removeListener("insights:showView", fn);
 		},
 	},
 	reviewComments: {
