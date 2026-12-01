@@ -78,7 +78,18 @@ export class MemorySampler implements InsightsCollector {
 	private marker(
 		kind: "app.memory.suspend" | "app.memory.resume" | "app.memory.run-end",
 	): void {
-		this.emit(markerObservation(kind, this.now(), this.deps.appRunId));
+		try {
+			this.emit(markerObservation(kind, this.now(), this.deps.appRunId));
+		} catch (error) {
+			this.reportError(error);
+		}
+	}
+
+	private reportError(error: unknown): void {
+		this.deps.onMonitor({
+			event: "sampler-error",
+			message: error instanceof Error ? error.message : String(error),
+		});
 	}
 
 	isCapturing(): boolean {
@@ -131,10 +142,7 @@ export class MemorySampler implements InsightsCollector {
 				}),
 			);
 		} catch (error) {
-			this.deps.onMonitor({
-				event: "sampler-error",
-				message: error instanceof Error ? error.message : String(error),
-			});
+			this.reportError(error);
 			return;
 		}
 		const ms = performance.now() - t0;

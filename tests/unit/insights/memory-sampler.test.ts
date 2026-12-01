@@ -115,6 +115,22 @@ describe("MemorySampler", () => {
 		expect(power.listenerCount("resume")).toBe(0);
 	});
 
+	it("reports a throwing marker produce via onMonitor and never escapes the power event", () => {
+		const { sampler, power, onMonitor } = setup({
+			produce: () => {
+				throw new Error("boom");
+			},
+		});
+		sampler.start();
+		expect(() => power.emit("suspend")).not.toThrow();
+		expect(() => power.emit("resume")).not.toThrow();
+		expect(onMonitor).toHaveBeenCalledTimes(2);
+		expect(onMonitor).toHaveBeenCalledWith({
+			event: "sampler-error",
+			message: "boom",
+		});
+	});
+
 	it("runEnd() emits app.memory.run-end only while started", () => {
 		const { sampler, events } = setup();
 		sampler.runEnd();
