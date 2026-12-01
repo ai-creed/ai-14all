@@ -1,24 +1,17 @@
 import { act, fireEvent, render } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TerminalSession } from "../../../shared/models/terminal-session";
-import { TERMINAL_SCROLLBACK_ROWS } from "../../../shared/constants/terminal-geometry";
-import type { TerminalWatchStateEvent } from "../../../shared/contracts/events";
 
 const {
 	resizeMock,
 	sendInputMock,
 	onOutputMock,
-	onWatchStateMock,
-	getWatchStateMock,
 	notifyBlurMock,
 	logShellEventMock,
+	getPathForFileMock,
 	fitMock,
-	xtermWriteMock,
+	viewportResetMock,
 	xtermDisposeMock,
-	xtermOpenMock,
-	xtermLoadAddonMock,
-	xtermOnDataMock,
-	xtermConstructorMock,
 	xtermOnTitleChangeMock,
 	xtermAttachCustomKeyEventHandlerMock,
 	xtermClearMock,
@@ -30,35 +23,115 @@ const {
 	searchFindPreviousMock,
 	searchClearDecorationsMock,
 	searchOnDidChangeResultsMock,
-	getPathForFileMock,
-} = vi.hoisted(() => ({
-	resizeMock: vi.fn(() => Promise.resolve()),
-	sendInputMock: vi.fn(() => Promise.resolve()),
-	onOutputMock: vi.fn(() => vi.fn()),
-	onWatchStateMock: vi.fn(() => vi.fn()),
-	getWatchStateMock: vi.fn(() => Promise.resolve(null)),
-	notifyBlurMock: vi.fn(() => Promise.resolve()),
-	logShellEventMock: vi.fn(() => Promise.resolve()),
-	fitMock: vi.fn(),
-	xtermWriteMock: vi.fn(),
-	xtermDisposeMock: vi.fn(),
-	xtermOpenMock: vi.fn(),
-	xtermLoadAddonMock: vi.fn(),
-	xtermOnDataMock: vi.fn(() => ({ dispose: vi.fn() })),
-	xtermConstructorMock: vi.fn(),
-	xtermOnTitleChangeMock: vi.fn(() => ({ dispose: vi.fn() })),
-	xtermAttachCustomKeyEventHandlerMock: vi.fn(),
-	xtermClearMock: vi.fn(),
-	xtermFocusMock: vi.fn(),
-	xtermScrollToBottomMock: vi.fn(),
-	xtermScrollLinesMock: vi.fn(),
-	xtermBufferMock: { active: { viewportY: 100, baseY: 100, cursorY: 23 } },
-	searchFindNextMock: vi.fn(),
-	searchFindPreviousMock: vi.fn(),
-	searchClearDecorationsMock: vi.fn(),
-	searchOnDidChangeResultsMock: vi.fn(() => ({ dispose: vi.fn() })),
-	getPathForFileMock: vi.fn<(file: unknown) => string>(),
-}));
+	ensureSearchAddonMock,
+	attachMock,
+	detachMock,
+	isCurrentMock,
+	whenMeasuredMock,
+	measureRuns,
+	measureCancels,
+	registryState,
+	fakeTerm,
+} = vi.hoisted(() => {
+	const fitMock = vi.fn();
+	const viewportResetMock = vi.fn();
+	const xtermDisposeMock = vi.fn();
+	const xtermOnTitleChangeMock = vi.fn(() => ({ dispose: vi.fn() }));
+	const xtermAttachCustomKeyEventHandlerMock = vi.fn();
+	const xtermClearMock = vi.fn();
+	const xtermFocusMock = vi.fn();
+	const xtermScrollToBottomMock = vi.fn();
+	const xtermScrollLinesMock = vi.fn();
+	const xtermBufferMock = {
+		active: { viewportY: 100, baseY: 100, cursorY: 23 },
+	};
+	const searchFindNextMock = vi.fn();
+	const searchFindPreviousMock = vi.fn();
+	const searchClearDecorationsMock = vi.fn();
+	const searchOnDidChangeResultsMock = vi.fn(() => ({ dispose: vi.fn() }));
+	const searchAddon = {
+		findNext: searchFindNextMock,
+		findPrevious: searchFindPreviousMock,
+		clearDecorations: searchClearDecorationsMock,
+		onDidChangeResults: searchOnDidChangeResultsMock,
+	};
+	const ensureSearchAddonMock = vi.fn(() => searchAddon);
+	const fakeTerm = {
+		cols: 80,
+		rows: 24,
+		buffer: xtermBufferMock,
+		options: {} as Record<string, unknown>,
+		onTitleChange: xtermOnTitleChangeMock,
+		attachCustomKeyEventHandler: xtermAttachCustomKeyEventHandlerMock,
+		clear: xtermClearMock,
+		focus: xtermFocusMock,
+		scrollToBottom: xtermScrollToBottomMock,
+		scrollLines: xtermScrollLinesMock,
+		dispose: xtermDisposeMock,
+		_core: { viewport: { reset: viewportResetMock } },
+	};
+	const measureRuns: Array<() => void> = [];
+	const measureCancels: Array<ReturnType<typeof vi.fn>> = [];
+	const whenMeasuredMock = vi.fn((run: () => void) => {
+		measureRuns.push(run);
+		const cancel = vi.fn();
+		measureCancels.push(cancel);
+		return cancel;
+	});
+	const registryState: {
+		lastTitle: string | null;
+		chip: unknown;
+		pleat: unknown;
+		view: { chip: unknown; pleat: unknown };
+	} = {
+		lastTitle: null,
+		chip: null,
+		pleat: null,
+		view: { chip: null, pleat: null },
+	};
+	const attachMock = vi.fn((sessionId: string, _container: HTMLElement) => ({
+		token: Symbol(sessionId),
+		sessionId,
+		term: fakeTerm,
+		fitAddon: { fit: fitMock },
+		get lastTitle() {
+			return registryState.lastTitle;
+		},
+		ensureSearchAddon: ensureSearchAddonMock,
+		whenMeasured: whenMeasuredMock,
+	}));
+	return {
+		resizeMock: vi.fn(() => Promise.resolve()),
+		sendInputMock: vi.fn(() => Promise.resolve()),
+		onOutputMock: vi.fn(() => vi.fn()),
+		notifyBlurMock: vi.fn(() => Promise.resolve()),
+		logShellEventMock: vi.fn(() => Promise.resolve()),
+		getPathForFileMock: vi.fn<(file: unknown) => string>(),
+		fitMock,
+		viewportResetMock,
+		xtermDisposeMock,
+		xtermOnTitleChangeMock,
+		xtermAttachCustomKeyEventHandlerMock,
+		xtermClearMock,
+		xtermFocusMock,
+		xtermScrollToBottomMock,
+		xtermScrollLinesMock,
+		xtermBufferMock,
+		searchFindNextMock,
+		searchFindPreviousMock,
+		searchClearDecorationsMock,
+		searchOnDidChangeResultsMock,
+		ensureSearchAddonMock,
+		attachMock,
+		detachMock: vi.fn(),
+		isCurrentMock: vi.fn(() => true),
+		whenMeasuredMock,
+		measureRuns,
+		measureCancels,
+		registryState,
+		fakeTerm,
+	};
+});
 
 type ResizeObserverRecord = {
 	callback: ResizeObserverCallback;
@@ -84,19 +157,7 @@ vi.mock("../../../src/lib/desktop-client", () => ({
 		sendInput: sendInputMock,
 		resize: resizeMock,
 		onOutput: onOutputMock,
-		onWatchState: onWatchStateMock,
-		getWatchState: getWatchStateMock,
 		notifyBlur: notifyBlurMock,
-	},
-	workspace: {
-		readRestoreState: vi.fn().mockResolvedValue({
-			version: 2,
-			restorePreference: "prompt",
-			activeWorkspaceId: null,
-			workspaceOrder: [],
-			workspaces: [],
-		}),
-		writeRestoreState: vi.fn(),
 	},
 	diagnostics: {
 		logShellEvent: logShellEventMock,
@@ -106,41 +167,30 @@ vi.mock("../../../src/lib/desktop-client", () => ({
 	},
 }));
 
-vi.mock("@xterm/addon-fit", () => ({
-	FitAddon: class FitAddonMock {
-		fit = fitMock;
-	},
-}));
-
-vi.mock("xterm-addon-search", () => ({
-	SearchAddon: class SearchAddonMock {
-		findNext = searchFindNextMock;
-		findPrevious = searchFindPreviousMock;
-		clearDecorations = searchClearDecorationsMock;
-		onDidChangeResults = searchOnDidChangeResultsMock;
-	},
-}));
-
-vi.mock("xterm", () => ({
-	Terminal: class TerminalMock {
-		cols = 80;
-		rows = 24;
-		buffer = xtermBufferMock;
-		options: Record<string, unknown> = {};
-		constructor(options?: unknown) {
-			xtermConstructorMock(options);
-		}
-		loadAddon = xtermLoadAddonMock;
-		open = xtermOpenMock;
-		onData = xtermOnDataMock;
-		onTitleChange = xtermOnTitleChangeMock;
-		write = xtermWriteMock;
-		dispose = xtermDisposeMock;
-		attachCustomKeyEventHandler = xtermAttachCustomKeyEventHandlerMock;
-		clear = xtermClearMock;
-		focus = xtermFocusMock;
-		scrollToBottom = xtermScrollToBottomMock;
-		scrollLines = xtermScrollLinesMock;
+vi.mock("../../../src/features/terminals/logic/terminal-registry", () => ({
+	TERMINAL_FONT_FAMILY: "AI14All Terminal Powerline",
+	terminalRegistry: {
+		attach: attachMock,
+		detach: detachMock,
+		isCurrent: isCurrentMock,
+		// Stable snapshot per (chip, pleat), as the real registry guarantees.
+		getWatch: () => {
+			const view = registryState.view;
+			if (
+				view.chip === registryState.chip &&
+				view.pleat === registryState.pleat
+			) {
+				return view;
+			}
+			registryState.view = {
+				chip: registryState.chip,
+				pleat: registryState.pleat,
+			};
+			return registryState.view;
+		},
+		subscribeWatch: () => () => {},
+		readPleatBytes: () => "",
+		dismissPleat: () => {},
 	},
 }));
 
@@ -168,40 +218,259 @@ function renderPane(
 	);
 }
 
+function keyHandler() {
+	return xtermAttachCustomKeyEventHandlerMock.mock.calls[0]?.[0] as
+		| ((event: KeyboardEvent) => boolean)
+		| undefined;
+}
+
+function runLatestMeasure() {
+	const run = measureRuns[measureRuns.length - 1];
+	expect(run).toBeTypeOf("function");
+	act(() => run());
+}
+
 describe("TerminalPane", () => {
 	beforeEach(() => {
-		resizeMock.mockReset();
-		sendInputMock.mockReset();
-		onOutputMock.mockClear();
-		onWatchStateMock.mockClear();
-		getWatchStateMock.mockClear();
-		notifyBlurMock.mockClear();
-		fitMock.mockReset();
-		xtermWriteMock.mockReset();
-		xtermDisposeMock.mockReset();
-		xtermOpenMock.mockReset();
-		xtermLoadAddonMock.mockReset();
-		xtermOnDataMock.mockReset();
-		xtermConstructorMock.mockReset();
-		xtermOnTitleChangeMock.mockReset();
-		xtermAttachCustomKeyEventHandlerMock.mockReset();
-		xtermClearMock.mockReset();
-		xtermFocusMock.mockReset();
-		xtermScrollToBottomMock.mockReset();
-		xtermScrollLinesMock.mockReset();
-		searchFindNextMock.mockReset();
-		searchFindPreviousMock.mockReset();
-		searchClearDecorationsMock.mockReset();
-		searchOnDidChangeResultsMock.mockReset();
-		searchOnDidChangeResultsMock.mockReturnValue({ dispose: vi.fn() });
-		getPathForFileMock.mockReset();
+		vi.clearAllMocks();
+		measureRuns.length = 0;
+		measureCancels.length = 0;
+		registryState.lastTitle = null;
+		registryState.chip = null;
+		registryState.pleat = null;
+		fakeTerm.options = {};
 		xtermBufferMock.active = { viewportY: 100, baseY: 100, cursorY: 23 };
+		fitMock.mockReset();
+		isCurrentMock.mockReturnValue(true);
 		resizeMock.mockImplementation(() => Promise.resolve());
 		sendInputMock.mockImplementation(() => Promise.resolve());
-		xtermOnDataMock.mockReturnValue({ dispose: vi.fn() });
-		xtermOnTitleChangeMock.mockReturnValue({ dispose: vi.fn() });
+		xtermOnTitleChangeMock.mockImplementation(() => ({ dispose: vi.fn() }));
+		searchOnDidChangeResultsMock.mockImplementation(() => ({
+			dispose: vi.fn(),
+		}));
+		getPathForFileMock.mockReset();
 		resizeObserverRecords.length = 0;
 		vi.stubGlobal("ResizeObserver", ResizeObserverMock);
+	});
+
+	it("unmount detaches and never disposes the terminal", () => {
+		const { unmount } = renderPane();
+		expect(attachMock).toHaveBeenCalledTimes(1);
+		const handle = attachMock.mock.results[0]?.value;
+
+		unmount();
+
+		expect(detachMock).toHaveBeenCalledTimes(1);
+		expect(detachMock).toHaveBeenCalledWith(handle);
+		expect(xtermDisposeMock).not.toHaveBeenCalled();
+	});
+
+	it("mount attaches; measured callback fits, resizes the PTY, then resyncs the viewport", () => {
+		const { container } = renderPane();
+		const viewport = container.querySelector(".shell-terminal-pane__viewport");
+		expect(attachMock).toHaveBeenCalledWith("term-1", viewport);
+		expect(whenMeasuredMock).toHaveBeenCalledTimes(1);
+		expect(fitMock).not.toHaveBeenCalled();
+
+		runLatestMeasure();
+
+		expect(fitMock).toHaveBeenCalledTimes(1);
+		expect(resizeMock).toHaveBeenCalledWith("term-1", 80, 24);
+		expect(viewportResetMock).toHaveBeenCalledTimes(1);
+		const fitOrder = fitMock.mock.invocationCallOrder[0];
+		const resizeOrder = resizeMock.mock.invocationCallOrder[0];
+		const resetOrder = viewportResetMock.mock.invocationCallOrder[0];
+		expect(fitOrder).toBeLessThan(resizeOrder);
+		expect(resizeOrder).toBeLessThan(resetOrder);
+	});
+
+	it("no PTY resize when the session is exited", () => {
+		renderPane({ session: makeSession({ status: "exited", exitCode: 0 }) });
+
+		runLatestMeasure();
+
+		expect(fitMock).toHaveBeenCalledTimes(1);
+		expect(resizeMock).not.toHaveBeenCalled();
+		expect(viewportResetMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("hide saves nothing and show calls whenMeasured again; no scrollLines call", () => {
+		const session = makeSession();
+		const { rerender } = render(
+			<TerminalPane session={session} visible={true} />,
+		);
+		runLatestMeasure();
+		xtermScrollLinesMock.mockClear();
+		fitMock.mockClear();
+		expect(whenMeasuredMock).toHaveBeenCalledTimes(1);
+
+		rerender(<TerminalPane session={session} visible={false} />);
+		// Output while hidden moves the buffer; nothing must be written back.
+		xtermBufferMock.active = { viewportY: 40, baseY: 140, cursorY: 23 };
+		expect(whenMeasuredMock).toHaveBeenCalledTimes(1);
+
+		rerender(<TerminalPane session={session} visible={true} />);
+		expect(whenMeasuredMock).toHaveBeenCalledTimes(2);
+		runLatestMeasure();
+
+		expect(fitMock).toHaveBeenCalledTimes(1);
+		expect(xtermScrollLinesMock).not.toHaveBeenCalled();
+	});
+
+	it("hide before readiness cancels measurement", () => {
+		const session = makeSession();
+		const { rerender } = render(
+			<TerminalPane session={session} visible={true} />,
+		);
+		expect(whenMeasuredMock).toHaveBeenCalledTimes(1);
+		const cancel = measureCancels[0];
+		const firstRun = measureRuns[0];
+
+		rerender(<TerminalPane session={session} visible={false} />);
+		expect(cancel).toHaveBeenCalledTimes(1);
+
+		act(() => firstRun());
+		expect(fitMock).not.toHaveBeenCalled();
+		expect(resizeMock).not.toHaveBeenCalled();
+		expect(viewportResetMock).not.toHaveBeenCalled();
+		expect(xtermScrollLinesMock).not.toHaveBeenCalled();
+
+		rerender(<TerminalPane session={session} visible={true} />);
+		expect(whenMeasuredMock).toHaveBeenCalledTimes(2);
+		runLatestMeasure();
+		expect(fitMock).toHaveBeenCalledTimes(1);
+		expect(resizeMock).toHaveBeenCalledWith("term-1", 80, 24);
+		expect(viewportResetMock).toHaveBeenCalledTimes(1);
+		expect(fitMock.mock.invocationCallOrder[0]).toBeLessThan(
+			resizeMock.mock.invocationCallOrder[0],
+		);
+		expect(resizeMock.mock.invocationCallOrder[0]).toBeLessThan(
+			viewportResetMock.mock.invocationCallOrder[0],
+		);
+	});
+
+	it("mount while hidden does not start measurement", () => {
+		const session = makeSession();
+		const { rerender } = render(
+			<TerminalPane session={session} visible={false} />,
+		);
+		expect(attachMock).toHaveBeenCalledTimes(1);
+		expect(whenMeasuredMock).not.toHaveBeenCalled();
+
+		rerender(<TerminalPane session={session} visible={true} />);
+		expect(whenMeasuredMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("starts at most one measurement poll per show", () => {
+		const session = makeSession();
+		const { rerender } = render(
+			<TerminalPane session={session} visible={true} />,
+		);
+		rerender(<TerminalPane session={session} visible={true} fontSize={11} />);
+		expect(whenMeasuredMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("replays lastTitle on attach", () => {
+		registryState.lastTitle = "codex";
+		const onTitleChange = vi.fn();
+
+		renderPane({ onTitleChange });
+
+		expect(onTitleChange).toHaveBeenCalledWith("codex");
+	});
+
+	it("measured sets data-terminal-cols and data-terminal-rows on the pane root", () => {
+		const { container } = renderPane();
+		const root = container.querySelector(".shell-terminal-pane")!;
+		expect(root.getAttribute("data-terminal-cols")).toBeNull();
+
+		runLatestMeasure();
+
+		expect(root.getAttribute("data-terminal-cols")).toBe("80");
+		expect(root.getAttribute("data-terminal-rows")).toBe("24");
+	});
+
+	it("applies fontSize and theme to term.options on attach", () => {
+		const theme = { background: "#000000" };
+		const { container } = renderPane({ fontSize: 10, theme });
+
+		expect(fakeTerm.options.fontSize).toBe(10);
+		expect(fakeTerm.options.theme).toBe(theme);
+		expect(
+			container
+				.querySelector(".shell-terminal-pane")!
+				.getAttribute("data-terminal-font-size"),
+		).toBe("10");
+	});
+
+	it("makes no terminals.onOutput subscription", () => {
+		renderPane();
+		expect(onOutputMock).not.toHaveBeenCalled();
+	});
+
+	it("makes no onData subscription of its own; the registry forwards keystrokes", () => {
+		renderPane();
+		expect(
+			(fakeTerm as unknown as { onData?: unknown }).onData,
+		).toBeUndefined();
+	});
+
+	it("stale handle: ResizeObserver, fitSignal and font effects do not fit or resize when isCurrent is false", () => {
+		const session = makeSession();
+		const { rerender } = render(
+			<TerminalPane
+				session={session}
+				visible={true}
+				fitSignal={0}
+				fontSize={12}
+			/>,
+		);
+		isCurrentMock.mockReturnValue(false);
+
+		const observer = resizeObserverRecords[resizeObserverRecords.length - 1];
+		observer.callback([], observer as never);
+		rerender(
+			<TerminalPane
+				session={session}
+				visible={true}
+				fitSignal={1}
+				fontSize={12}
+			/>,
+		);
+		rerender(
+			<TerminalPane
+				session={session}
+				visible={true}
+				fitSignal={1}
+				fontSize={10}
+			/>,
+		);
+		runLatestMeasure();
+
+		expect(fitMock).not.toHaveBeenCalled();
+		expect(resizeMock).not.toHaveBeenCalled();
+		expect(xtermScrollToBottomMock).not.toHaveBeenCalled();
+		expect(viewportResetMock).not.toHaveBeenCalled();
+	});
+
+	it("unmount with find bar open clears search decorations", async () => {
+		const { findByRole, unmount } = renderPane();
+		act(() => {
+			keyHandler()?.(new KeyboardEvent("keydown", { key: "f", metaKey: true }));
+		});
+		await findByRole("textbox", { name: /find/i });
+		searchClearDecorationsMock.mockClear();
+		const resultsSub = searchOnDidChangeResultsMock.mock.results[0]?.value as {
+			dispose: ReturnType<typeof vi.fn>;
+		};
+
+		unmount();
+
+		expect(searchClearDecorationsMock).toHaveBeenCalledTimes(1);
+		expect(resultsSub.dispose).toHaveBeenCalledTimes(1);
+		expect(searchClearDecorationsMock.mock.invocationCallOrder[0]).toBeLessThan(
+			detachMock.mock.invocationCallOrder[0],
+		);
 	});
 
 	it("does not send resize events for a visible exited session", () => {
@@ -225,34 +494,24 @@ describe("TerminalPane", () => {
 		expect(resizeMock).not.toHaveBeenCalled();
 	});
 
-	it("does not recreate the xterm instance when only isLive flips for the same session", () => {
+	it("does not re-attach when only isLive flips for the same session", () => {
 		const runningSession = makeSession();
 		const exitedSession = makeSession({ status: "exited", exitCode: 0 });
 
 		const { rerender } = render(
 			<TerminalPane session={runningSession} visible={true} />,
 		);
-
-		expect(xtermConstructorMock).toHaveBeenCalledTimes(1);
-		xtermDisposeMock.mockClear();
+		expect(attachMock).toHaveBeenCalledTimes(1);
 
 		rerender(<TerminalPane session={exitedSession} visible={true} />);
 
-		expect(xtermConstructorMock).toHaveBeenCalledTimes(1);
-		expect(xtermDisposeMock).not.toHaveBeenCalled();
+		expect(attachMock).toHaveBeenCalledTimes(1);
+		expect(detachMock).not.toHaveBeenCalled();
 	});
 
 	it("forwards xterm title changes to the callback prop", () => {
-		const session = makeSession();
 		const onTitleChange = vi.fn();
-
-		render(
-			<TerminalPane
-				session={session}
-				visible={true}
-				onTitleChange={onTitleChange}
-			/>,
-		);
+		renderPane({ onTitleChange });
 
 		const titleListener = (
 			xtermOnTitleChangeMock.mock.calls as unknown[][]
@@ -264,17 +523,14 @@ describe("TerminalPane", () => {
 	});
 
 	it("opens find bar on Cmd+F, runs findNext on typing, and closes on Escape", async () => {
-		const session = makeSession();
-		const { findByRole, queryByRole } = render(
-			<TerminalPane session={session} visible={true} />,
-		);
+		const { findByRole, queryByRole } = renderPane();
 
-		// Cmd+F via the custom key handler
-		const keyHandler = xtermAttachCustomKeyEventHandlerMock.mock
-			.calls[0]?.[0] as ((event: KeyboardEvent) => boolean) | undefined;
-		const accepted = keyHandler?.(
-			new KeyboardEvent("keydown", { key: "f", metaKey: true }),
-		);
+		let accepted: boolean | undefined;
+		act(() => {
+			accepted = keyHandler()?.(
+				new KeyboardEvent("keydown", { key: "f", metaKey: true }),
+			);
+		});
 		expect(accepted).toBe(false);
 
 		const input = (await findByRole("textbox", {
@@ -284,16 +540,14 @@ describe("TerminalPane", () => {
 		fireEvent.change(input, { target: { value: "needle" } });
 
 		expect(searchFindNextMock).toHaveBeenCalled();
-		const [term, opts] =
+		const [query, opts] =
 			searchFindNextMock.mock.calls[searchFindNextMock.mock.calls.length - 1];
-		expect(term).toBe("needle");
+		expect(query).toBe("needle");
 		expect(opts).toMatchObject({ caseSensitive: false });
 
-		// Shift+Enter → previous
 		fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
 		expect(searchFindPreviousMock).toHaveBeenCalled();
 
-		// Esc closes
 		fireEvent.keyDown(input, { key: "Escape" });
 		expect(queryByRole("textbox", { name: /find/i })).toBeNull();
 		expect(searchClearDecorationsMock).toHaveBeenCalled();
@@ -301,59 +555,23 @@ describe("TerminalPane", () => {
 	});
 
 	it("does not load SearchAddon at startup; loads it lazily on first Cmd+F", () => {
-		const session = makeSession();
-		render(<TerminalPane session={session} visible={true} />);
-		// Only FitAddon at startup.
-		expect(xtermLoadAddonMock).toHaveBeenCalledTimes(1);
+		renderPane();
+		expect(ensureSearchAddonMock).not.toHaveBeenCalled();
 
-		const keyHandler = xtermAttachCustomKeyEventHandlerMock.mock
-			.calls[0]?.[0] as ((event: KeyboardEvent) => boolean) | undefined;
-		keyHandler?.(new KeyboardEvent("keydown", { key: "f", metaKey: true }));
+		act(() => {
+			keyHandler()?.(new KeyboardEvent("keydown", { key: "f", metaKey: true }));
+		});
 
-		// FitAddon + lazily-loaded SearchAddon.
-		expect(xtermLoadAddonMock).toHaveBeenCalledTimes(2);
-	});
-
-	it("constructs xterm with scrollback 10000 and does not enable allowProposedApi at startup", () => {
-		const session = makeSession();
-		render(<TerminalPane session={session} visible={true} />);
-		expect(xtermConstructorMock).toHaveBeenCalledWith(
-			expect.objectContaining({ scrollback: TERMINAL_SCROLLBACK_ROWS }),
-		);
-		expect(TERMINAL_SCROLLBACK_ROWS).toBe(10_000);
-		// allowProposedApi is set lazily on the Terminal instance only when
-		// SearchAddon is loaded — keeping idle panes off xterm's proposed-API
-		// init path during startup.
-		const opts = xtermConstructorMock.mock.calls[0][0] as Record<
-			string,
-			unknown
-		>;
-		expect(opts.allowProposedApi).toBeUndefined();
-	});
-
-	it("constructs xterm with the bundled powerline font stack and 11px text", () => {
-		const session = makeSession();
-
-		render(<TerminalPane session={session} visible={true} />);
-
-		expect(xtermConstructorMock).toHaveBeenCalledWith(
-			expect.objectContaining({
-				fontFamily: expect.stringContaining("AI14All Terminal Powerline"),
-				fontSize: 12,
-			}),
-		);
+		expect(ensureSearchAddonMock).toHaveBeenCalledTimes(1);
+		expect(searchOnDidChangeResultsMock).toHaveBeenCalledTimes(1);
 	});
 
 	it("clears the xterm buffer on Cmd+K without sending shell input", () => {
-		const session = makeSession();
+		renderPane();
+		const handler = keyHandler();
+		expect(typeof handler).toBe("function");
 
-		render(<TerminalPane session={session} visible={true} />);
-
-		const keyHandler = xtermAttachCustomKeyEventHandlerMock.mock
-			.calls[0]?.[0] as ((event: KeyboardEvent) => boolean) | undefined;
-		expect(typeof keyHandler).toBe("function");
-
-		const accepted = keyHandler?.(
+		const accepted = handler?.(
 			new KeyboardEvent("keydown", { key: "k", metaKey: true }),
 		);
 
@@ -363,14 +581,9 @@ describe("TerminalPane", () => {
 	});
 
 	it("does not clear the xterm buffer on Cmd+Shift+K", () => {
-		const session = makeSession();
+		renderPane();
 
-		render(<TerminalPane session={session} visible={true} />);
-
-		const keyHandler = xtermAttachCustomKeyEventHandlerMock.mock
-			.calls[0]?.[0] as ((event: KeyboardEvent) => boolean) | undefined;
-
-		const accepted = keyHandler?.(
+		const accepted = keyHandler()?.(
 			new KeyboardEvent("keydown", { key: "k", metaKey: true, shiftKey: true }),
 		);
 
@@ -379,14 +592,9 @@ describe("TerminalPane", () => {
 	});
 
 	it("sends \\n on Shift+Enter keydown and blocks xterm", () => {
-		const session = makeSession();
+		renderPane();
 
-		render(<TerminalPane session={session} visible={true} />);
-
-		const keyHandler = xtermAttachCustomKeyEventHandlerMock.mock
-			.calls[0]?.[0] as ((event: KeyboardEvent) => boolean) | undefined;
-
-		const accepted = keyHandler?.(
+		const accepted = keyHandler()?.(
 			new KeyboardEvent("keydown", { key: "Enter", shiftKey: true }),
 		);
 
@@ -396,14 +604,9 @@ describe("TerminalPane", () => {
 	});
 
 	it("blocks xterm on Shift+Enter keypress without sending extra data", () => {
-		const session = makeSession();
+		renderPane();
 
-		render(<TerminalPane session={session} visible={true} />);
-
-		const keyHandler = xtermAttachCustomKeyEventHandlerMock.mock
-			.calls[0]?.[0] as ((event: KeyboardEvent) => boolean) | undefined;
-
-		const accepted = keyHandler?.(
+		const accepted = keyHandler()?.(
 			new KeyboardEvent("keypress", { key: "Enter", shiftKey: true }),
 		);
 
@@ -412,14 +615,9 @@ describe("TerminalPane", () => {
 	});
 
 	it("does not intercept plain Enter", () => {
-		const session = makeSession();
+		renderPane();
 
-		render(<TerminalPane session={session} visible={true} />);
-
-		const keyHandler = xtermAttachCustomKeyEventHandlerMock.mock
-			.calls[0]?.[0] as ((event: KeyboardEvent) => boolean) | undefined;
-
-		const accepted = keyHandler?.(
+		const accepted = keyHandler()?.(
 			new KeyboardEvent("keydown", { key: "Enter" }),
 		);
 
@@ -427,92 +625,37 @@ describe("TerminalPane", () => {
 		expect(sendInputMock).not.toHaveBeenCalled();
 	});
 
-	it("restores saved viewportY (clamped to baseY) after fit on visibility change", () => {
-		const session = makeSession();
-
-		// Pre-hide viewport position captured when pane goes hidden.
-		xtermBufferMock.active = { viewportY: 100, baseY: 100, cursorY: 23 };
-
-		const { rerender } = render(
-			<TerminalPane session={session} visible={false} />,
-		);
-
-		xtermScrollLinesMock.mockClear();
-		fitMock.mockClear();
-
-		// Simulate fit() shifting the buffer (e.g. reflow added lines)
-		fitMock.mockImplementation(() => {
-			xtermBufferMock.active = { viewportY: 0, baseY: 110, cursorY: 23 };
-		});
-
-		rerender(<TerminalPane session={session} visible={true} />);
-
-		expect(fitMock).toHaveBeenCalled();
-		// saved viewportY was 100. After fit, baseY=110 so target=min(100,110)=100.
-		// delta = target - new viewportY (0) = 100.
-		expect(xtermScrollLinesMock).toHaveBeenCalledWith(100);
-	});
-
-	it("restores viewportY after fit when user has scrolled up on visibility change", () => {
-		const session = makeSession();
-
-		// User scrolled up: cursor NOT in view (cursorAbsY=100+23=123, viewport 50..73)
-		xtermBufferMock.active = { viewportY: 50, baseY: 100, cursorY: 23 };
-
-		const { rerender } = render(
-			<TerminalPane session={session} visible={false} />,
-		);
-
-		xtermScrollLinesMock.mockClear();
-		xtermScrollToBottomMock.mockClear();
-		fitMock.mockClear();
-
-		// Simulate fit() resetting viewportY to 0
-		fitMock.mockImplementation(() => {
-			xtermBufferMock.active = { viewportY: 0, baseY: 100, cursorY: 23 };
-		});
-
-		rerender(<TerminalPane session={session} visible={true} />);
-
-		expect(fitMock).toHaveBeenCalled();
-		expect(xtermScrollToBottomMock).not.toHaveBeenCalled();
-		// Should restore to saved viewportY: delta = 50 - 0 = 50
-		expect(xtermScrollLinesMock).toHaveBeenCalledWith(50);
-	});
-
 	it("preserves cursor-anchored scroll after fit on container resize", () => {
-		const session = makeSession();
-
-		// Cursor in view at bottom
 		xtermBufferMock.active = { viewportY: 100, baseY: 100, cursorY: 23 };
+		renderPane();
 
-		render(<TerminalPane session={session} visible={true} />);
-
-		xtermScrollLinesMock.mockClear();
-		fitMock.mockClear();
-
-		// Simulate fit() shifting the buffer
 		fitMock.mockImplementation(() => {
 			xtermBufferMock.active = { viewportY: 0, baseY: 110, cursorY: 23 };
 		});
 
-		// Trigger ResizeObserver callback
 		const observer = resizeObserverRecords[0];
 		observer.callback([], observer as never);
 
 		expect(fitMock).toHaveBeenCalled();
-		// Same math: newCursorAbsY=133, offset=23, target=110, delta=110
+		// newCursorAbsY=133, offset=23, target=110, delta=110
 		expect(xtermScrollLinesMock).toHaveBeenCalledWith(110);
+		expect(resizeMock).toHaveBeenCalledWith("term-1", 80, 24);
+	});
+
+	it("does not scroll to bottom after resize when user has scrolled up", () => {
+		renderPane();
+
+		xtermBufferMock.active = { viewportY: 50, baseY: 100, cursorY: 23 };
+
+		const observer = resizeObserverRecords[0];
+		observer.callback([], observer as never);
+
+		expect(fitMock).toHaveBeenCalled();
+		expect(xtermScrollToBottomMock).not.toHaveBeenCalled();
 	});
 
 	it("resolves file paths via webUtils getPathForFile and sends escaped path to PTY on drop", () => {
-		const session = makeSession();
-
-		const { container } = render(
-			<TerminalPane session={session} visible={true} />,
-		);
-
-		sendInputMock.mockClear();
+		const { container } = renderPane();
 
 		const file = { name: "file.txt" };
 		getPathForFileMock.mockImplementation((f) =>
@@ -534,13 +677,7 @@ describe("TerminalPane", () => {
 	});
 
 	it("sends multiple escaped file paths separated by spaces on multi-file drop", () => {
-		const session = makeSession();
-
-		const { container } = render(
-			<TerminalPane session={session} visible={true} />,
-		);
-
-		sendInputMock.mockClear();
+		const { container } = renderPane();
 
 		const fileA = { name: "a.txt" };
 		const fileB = { name: "b file.txt" };
@@ -564,13 +701,7 @@ describe("TerminalPane", () => {
 	});
 
 	it("does not send input on drop with no files", () => {
-		const session = makeSession();
-
-		const { container } = render(
-			<TerminalPane session={session} visible={true} />,
-		);
-
-		sendInputMock.mockClear();
+		const { container } = renderPane();
 
 		const section = container.querySelector("section")!;
 		const dropEvent = new Event("drop", { bubbles: true });
@@ -583,13 +714,7 @@ describe("TerminalPane", () => {
 	});
 
 	it("skips files when getPathForFile returns empty string", () => {
-		const session = makeSession();
-
-		const { container } = render(
-			<TerminalPane session={session} visible={true} />,
-		);
-
-		sendInputMock.mockClear();
+		const { container } = renderPane();
 
 		const file = { name: "from-web.png" };
 		getPathForFileMock.mockReturnValue("");
@@ -604,29 +729,8 @@ describe("TerminalPane", () => {
 		expect(sendInputMock).not.toHaveBeenCalled();
 	});
 
-	it("does not scroll to bottom after resize when user has scrolled up", () => {
-		const session = makeSession();
-
-		render(<TerminalPane session={session} visible={true} />);
-
-		// User scrolled up after render
-		xtermBufferMock.active = { viewportY: 50, baseY: 100, cursorY: 23 };
-		xtermScrollToBottomMock.mockClear();
-		fitMock.mockClear();
-
-		const observer = resizeObserverRecords[0];
-		observer.callback([], observer as never);
-
-		expect(fitMock).toHaveBeenCalled();
-		expect(xtermScrollToBottomMock).not.toHaveBeenCalled();
-	});
-
 	it("logs mount and unmount with pane instance metadata", () => {
-		const session = makeSession();
-		logShellEventMock.mockClear();
-		const { unmount } = render(
-			<TerminalPane session={session} visible={true} />,
-		);
+		const { unmount } = renderPane();
 
 		expect(logShellEventMock).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -647,10 +751,6 @@ describe("TerminalPane", () => {
 		const { rerender } = render(
 			<TerminalPane session={session} visible={true} fitSignal={0} />,
 		);
-		// Ignore the mount-time fit; only assert the manual refit.
-		fitMock.mockClear();
-		resizeMock.mockClear();
-		xtermScrollToBottomMock.mockClear();
 
 		rerender(<TerminalPane session={session} visible={true} fitSignal={1} />);
 
@@ -660,11 +760,24 @@ describe("TerminalPane", () => {
 	});
 
 	it("does not refit on mount for a non-zero initial fitSignal", () => {
-		const session = makeSession();
-		render(<TerminalPane session={session} visible={true} fitSignal={3} />);
-		// The fit-signal effect must be skipped on mount (signal unchanged): its
-		// scroll-to-bottom is the distinguishing side effect and must not fire.
+		renderPane({ fitSignal: 3 });
 		expect(xtermScrollToBottomMock).not.toHaveBeenCalled();
+	});
+
+	it("focuses the attached terminal when focused and visible", () => {
+		renderPane({ focused: true });
+		expect(xtermFocusMock).toHaveBeenCalled();
+	});
+
+	it("notifies blur when focus leaves the pane", () => {
+		const { container } = renderPane();
+		const section = container.querySelector(".shell-terminal-pane")!;
+		const outside = document.createElement("button");
+		document.body.appendChild(outside);
+
+		fireEvent.blur(section, { relatedTarget: outside });
+
+		expect(notifyBlurMock).toHaveBeenCalledWith("term-1");
 	});
 
 	it("reports typing focus for the pane section only", () => {
@@ -678,60 +791,44 @@ describe("TerminalPane", () => {
 		fireEvent.focus(sink);
 		expect(onTypingFocusChange).toHaveBeenLastCalledWith(true);
 
-		// Intra-pane move (xterm → find bar): the contains(relatedTarget) guard
-		// must swallow it — typing state persists (spec §6).
 		const findInput = document.createElement("input");
 		section.appendChild(findInput);
 		onTypingFocusChange.mockClear();
 		fireEvent.blur(sink, { relatedTarget: findInput });
 		expect(onTypingFocusChange).not.toHaveBeenCalled();
 
-		// Leaving the pane section entirely DOES report false.
 		const outside = document.createElement("button");
 		document.body.appendChild(outside);
 		fireEvent.blur(findInput, { relatedTarget: outside });
 		expect(onTypingFocusChange).toHaveBeenLastCalledWith(false);
 	});
 
-	// R2 freeze gate (final-review finding 4): while a phone watch owns this
-	// pane's session, live output must be diverted to the watch-byte capture
-	// (for the pleat preview) instead of repainting the frozen xterm view.
-	it("freezes the pane on a phone-owned watch-state event: output is captured, not written, and the chip renders", async () => {
-		const { getByRole } = renderPane();
+	it("renders the phone-watch chip and marks the pane while the registry reports a watch", () => {
+		registryState.chip = {
+			label: "claude",
+			provider: "claude",
+			since: 1000,
+			cols: 46,
+			rows: 20,
+		};
+		const { getByRole, container } = renderPane();
 
-		const watchStateListener = (
-			onWatchStateMock.mock.calls as unknown[][]
-		)[0]?.[0] as ((ev: TerminalWatchStateEvent) => void) | undefined;
-		expect(typeof watchStateListener).toBe("function");
-		const outputListener = (onOutputMock.mock.calls as unknown[][])[0]?.[0] as
-			| ((ev: { sessionId: string; data: string }) => void)
-			| undefined;
-		expect(typeof outputListener).toBe("function");
-
-		act(() => {
-			watchStateListener?.({
-				sessionId: "term-1",
-				phoneOwned: true,
-				wasPhoneOwned: false,
-				cols: 46,
-				rows: 20,
-				provider: "claude",
-				label: "claude",
-				since: 1000,
-			});
-		});
-
-		xtermWriteMock.mockClear();
-		// The write path is coalesced via requestAnimationFrame (see TerminalPane's
-		// `drain`); wait past a frame with REAL timers so an un-gated write would
-		// have actually landed by the time we assert — otherwise "not called"
-		// would trivially pass just because the rAF hadn't fired yet.
-		await act(async () => {
-			outputListener?.({ sessionId: "term-1", data: "narrow-epoch bytes" });
-			await new Promise((r) => setTimeout(r, 50));
-		});
-
-		expect(xtermWriteMock).not.toHaveBeenCalled();
 		expect(getByRole("status")).toHaveTextContent(/phone watching/i);
+		expect(
+			container
+				.querySelector(".shell-terminal-pane")!
+				.getAttribute("data-phone-watching"),
+		).toBe("true");
+	});
+
+	it("renders the pleat when the registry reports one", () => {
+		registryState.pleat = { from: 1000, to: 2000, cols: 46, rows: 20 };
+		const { container } = renderPane();
+		expect(
+			container
+				.querySelector(".shell-terminal-pane")!
+				.getAttribute("data-phone-watching"),
+		).toBe("false");
+		expect(container.querySelector(".shell-watch-pleat")).not.toBeNull();
 	});
 });
