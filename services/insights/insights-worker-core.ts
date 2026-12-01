@@ -8,8 +8,17 @@ import { getAppTime } from "./store/app-time-view.js";
 import { getAppTimeSeries } from "./store/app-time-series.js";
 import { getCoverageAnchors } from "./store/coverage-anchors.js";
 import { archiveOnce } from "./whisper/archiver.js";
-import { pruneRetention } from "./retention.js";
+import { OBSERVATION_RETENTION_DAYS, pruneRetention } from "./retention.js";
+import { pruneFindings } from "./memory/findings-store.js";
+import type { createMemoryMonitor } from "./memory/memory-monitor.js";
+import {
+	memoryFindings,
+	memoryRuns,
+	memorySeries,
+	memoryTypical,
+} from "./memory/memory-queries.js";
 import type {
+	InsightsQuery,
 	InsightsStatus,
 	InsightsWorkerToMain,
 	MainToInsightsWorker,
@@ -23,6 +32,25 @@ export interface WorkerCoreDeps {
 	>;
 	now: () => number;
 	post: (msg: InsightsWorkerToMain) => void;
+	/**
+	 * The memory monitor, when capture runs. The core owns its `boot()`: it is
+	 * called once here at construction (posting the first `memoryStatus`), so
+	 * the Electron shell must not call it.
+	 */
+	memory?: ReturnType<typeof createMemoryMonitor>;
+}
+
+const HOURLY_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+type MemoryQuery = Extract<InsightsQuery, { name: `memory${string}` }>;
+
+function isMemoryQuery(query: InsightsQuery): query is MemoryQuery {
+	return query.name.startsWith("memory");
+}
+
+function errorMessage(e: unknown): string {
+	return String((e as Error).message ?? e);
 }
 
 /**
@@ -43,6 +71,35 @@ export function createInsightsWorkerCore(deps: WorkerCoreDeps) {
 	// transient error retries next tick instead of silently skipping a day.
 	let lastPrunedDay: string | null = null;
 
+	// Attempt-based (unlike the prune marker): thinning is the heaviest job, so
+	// a failing run waits an hour rather than retrying every tick.
+	let lastHourlyAt: number | null = null;
+
+	const { memory } = deps;
+	if (memory) runMemory(() => memory.boot());
+
+	/** Monitor failures never fail the caller; they surface as `memory` errors. */
+	function runMemory(fn: () => void): void {
+		try {
+			fn();
+		} catch (e) {
+			deps.post({ kind: "error", scope: "memory", message: errorMessage(e) });
+		}
+	}
+
+	function memoryQuery(query: MemoryQuery, now: number): unknown {
+		switch (query.name) {
+			case "memoryRuns":
+				return memoryRuns(deps.db, now);
+			case "memorySeries":
+				return memorySeries(deps.db, query.runId, query.range, now);
+			case "memoryFindings":
+				return memoryFindings(deps.db, query.runId);
+			case "memoryTypical":
+				return memoryTypical(deps.db, query.runId, query.hours);
+		}
+	}
+
 	function status(lastPollAt: number | null): InsightsStatus {
 		const fca = getMeta(deps.db, "first_capture_at");
 		return {
@@ -58,6 +115,12 @@ export function createInsightsWorkerCore(deps: WorkerCoreDeps) {
 			const day = utcDay(now);
 			if (day !== lastPrunedDay) {
 				pruneRetention(deps.db, now);
+				// Same UTC-day-aligned cutoff pruneRetention computes.
+				const todayStart = Date.parse(`${day}T00:00:00.000Z`);
+				pruneFindings(
+					deps.db,
+					todayStart - OBSERVATION_RETENTION_DAYS * DAY_MS,
+				);
 				lastPrunedDay = day;
 			}
 			deps.post({ kind: "status", status: status(now) });
@@ -72,6 +135,10 @@ export function createInsightsWorkerCore(deps: WorkerCoreDeps) {
 				message: String((e as Error).message ?? e),
 			});
 		}
+		if (memory && (lastHourlyAt === null || now - lastHourlyAt >= HOURLY_MS)) {
+			lastHourlyAt = now;
+			runMemory(() => memory.hourly());
+		}
 	}
 
 	function handleMessage(msg: MainToInsightsWorker): void {
@@ -81,6 +148,14 @@ export function createInsightsWorkerCore(deps: WorkerCoreDeps) {
 				return;
 			case "query": {
 				try {
+					if (isMemoryQuery(msg.query)) {
+						deps.post({
+							kind: "memoryResult",
+							requestId: msg.requestId,
+							result: memoryQuery(msg.query, deps.now()),
+						});
+						return;
+					}
 					if (msg.query.name === "appTime") {
 						deps.post({
 							kind: "appTimeResult",
@@ -126,19 +201,27 @@ export function createInsightsWorkerCore(deps: WorkerCoreDeps) {
 			// and the first_capture_at marker, then ack. Because it is atomic, a
 			// crash leaves the store fully-before or fully-after — never a row
 			// without its marker — so a replay is a clean no-op or a clean write.
+			// The memory monitor's `ingest` runs inside the transaction (a sample
+			// already represented by an aggregate is never inserted); its `apply`
+			// runs after the ack, so a monitor failure cannot hold the event back.
 			case "producerEvent": {
+				let wrote: boolean;
 				try {
 					const tx = deps.db.transaction(() => {
+						const skip = memory?.ingest(msg.observation) === false;
 						// `ingestedAt` is stamped HERE: only the worker knows when the row
 						// actually landed (main sends a 0 placeholder).
-						const wrote = insertObservation(deps.db, {
-							...msg.observation,
-							ingestedAt: deps.now(),
-						});
-						if (wrote)
+						const inserted = skip
+							? false
+							: insertObservation(deps.db, {
+									...msg.observation,
+									ingestedAt: deps.now(),
+								});
+						if (inserted)
 							setMetaOnce(deps.db, "first_capture_at", String(deps.now()));
+						return inserted;
 					});
-					tx();
+					wrote = tx();
 					// Ack ONLY after the transaction commits.
 					deps.post({ kind: "ack", eventId: msg.eventId });
 				} catch (e) {
@@ -149,9 +232,20 @@ export function createInsightsWorkerCore(deps: WorkerCoreDeps) {
 						scope: "producerEvent",
 						message: String((e as Error).message ?? e),
 					});
+					return;
 				}
+				if (memory) runMemory(() => memory.apply(msg.observation, wrote));
 				return;
 			}
+			case "memoryAck":
+				if (memory) runMemory(() => memory.ack(msg.findingId));
+				return;
+			case "memoryMonitor":
+				if (memory) runMemory(() => memory.monitor(msg.detail));
+				return;
+			case "memorySeedFindingForTest":
+				if (memory) runMemory(() => memory.seedFindingForTest());
+				return;
 			case "closeStore": {
 				try {
 					deps.db.close();

@@ -2,15 +2,24 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { createInsightsWorkerCore } from "../../../services/insights/insights-worker-core.js";
 import {
 	insertObservation,
 	type ObservationInput,
 } from "../../../services/insights/store/observations.js";
+import {
+	listFindings,
+	upsertFinding,
+} from "../../../services/insights/memory/findings-store.js";
+import { createMemoryMonitor } from "../../../services/insights/memory/memory-monitor.js";
+import { sampleFixture } from "./memory/fixtures.js";
 import { getMeta, setMetaOnce } from "../../../services/insights/store/meta.js";
 import { migrate } from "../../../services/insights/store/schema.js";
-import type { InsightsWorkerToMain } from "../../../services/insights/worker-protocol.js";
+import type {
+	InsightsQuery,
+	InsightsWorkerToMain,
+} from "../../../services/insights/worker-protocol.js";
 
 function stubReader(collabs: string[] = []) {
 	return {
@@ -522,5 +531,265 @@ describe("status is O(1) (E1)", () => {
 		// slimmed status message, and the once-only firstCapture must not re-fire.
 		expect(status?.status).toEqual({ lastPollAt: 1000, firstCaptureAt: 555 });
 		expect(posted.some((m) => m.kind === "firstCapture")).toBe(false);
+	});
+});
+
+describe("memory monitor integration", () => {
+	const HOUR = 3_600_000;
+	const T0 = Date.parse("2026-11-30T12:00:00.000Z");
+
+	type Memory = NonNullable<
+		Parameters<typeof createInsightsWorkerCore>[0]["memory"]
+	>;
+
+	function memoryObs(eventId: string, ts: number): ObservationInput {
+		return {
+			eventId,
+			kind: "app.memory",
+			source: "app",
+			origin: "app-managed",
+			tsPrecision: "exact",
+			eventTs: ts,
+			parserVersion: 1,
+			schemaVersion: 1,
+			ingestedAt: 0,
+			subjectId: null,
+			appRunId: "run-A",
+			payload: sampleFixture() as unknown as Record<string, unknown>,
+		};
+	}
+
+	function stubMemory(overrides: Partial<Record<keyof Memory, unknown>> = {}) {
+		const memory = {
+			boot: vi.fn(),
+			ingest: vi.fn(() => true),
+			apply: vi.fn(),
+			hourly: vi.fn(),
+			ack: vi.fn(),
+			monitor: vi.fn(),
+			seedFindingForTest: vi.fn(),
+			...overrides,
+		};
+		return memory as unknown as { [K in keyof Memory]: Mock<Memory[K]> };
+	}
+
+	function memoryCore(memory: Memory, start = T0) {
+		const db = new Database(":memory:");
+		migrate(db);
+		const posted: InsightsWorkerToMain[] = [];
+		const clock = { now: start };
+		const core = createInsightsWorkerCore({
+			db,
+			reader: stubReader(),
+			now: () => clock.now,
+			post: (m) => posted.push(m),
+			memory,
+		});
+		return { db, posted, clock, core };
+	}
+
+	const memoryRows = (db: Database.Database) =>
+		(
+			db
+				.prepare(
+					"SELECT COUNT(*) AS n FROM observations WHERE kind = 'app.memory'",
+				)
+				.get() as { n: number }
+		).n;
+
+	it("boots the monitor once at construction", () => {
+		const memory = stubMemory();
+		memoryCore(memory);
+		expect(memory.boot).toHaveBeenCalledTimes(1);
+	});
+
+	it("posts one memoryStatus at boot with a real monitor", () => {
+		const logs = mkdtempSync(join(tmpdir(), "core-memory-"));
+		try {
+			const db = new Database(":memory:");
+			migrate(db);
+			const posted: InsightsWorkerToMain[] = [];
+			const memory = createMemoryMonitor({
+				db,
+				logsDir: logs,
+				now: () => T0,
+				runFootprint: async () => ({ ok: true, results: [] }),
+				post: (m) => posted.push(m),
+			});
+			createInsightsWorkerCore({
+				db,
+				reader: stubReader(),
+				now: () => T0,
+				post: (m) => posted.push(m),
+				memory,
+			});
+			expect(posted.filter((m) => m.kind === "memoryStatus")).toHaveLength(1);
+		} finally {
+			rmSync(logs, { recursive: true, force: true });
+		}
+	});
+
+	it("acks an app.memory producerEvent even when apply throws, then posts a memory error", () => {
+		const memory = stubMemory({
+			apply: vi.fn(() => {
+				throw new Error("apply boom");
+			}),
+		});
+		const { db, posted, core } = memoryCore(memory);
+		core.handleMessage({
+			kind: "producerEvent",
+			eventId: "m1",
+			observation: memoryObs("m1", T0),
+		});
+		expect(memoryRows(db)).toBe(1);
+		const ackIdx = posted.findIndex(
+			(m) => m.kind === "ack" && m.eventId === "m1",
+		);
+		const errIdx = posted.findIndex(
+			(m) => m.kind === "error" && m.scope === "memory",
+		);
+		expect(ackIdx).toBeGreaterThanOrEqual(0);
+		expect(errIdx).toBeGreaterThan(ackIdx);
+		expect(
+			posted.some((m) => m.kind === "error" && m.scope === "producerEvent"),
+		).toBe(false);
+	});
+
+	it("a replayed event (same eventId) calls apply with wrote: false", () => {
+		const memory = stubMemory();
+		const { posted, core } = memoryCore(memory);
+		const obs = memoryObs("m1", T0);
+		core.handleMessage({
+			kind: "producerEvent",
+			eventId: "m1",
+			observation: obs,
+		});
+		core.handleMessage({
+			kind: "producerEvent",
+			eventId: "m1",
+			observation: obs,
+		});
+		expect(memory.apply.mock.calls.map((c) => c[1])).toEqual([true, false]);
+		expect(posted.filter((m) => m.kind === "ack")).toHaveLength(2);
+	});
+
+	it("a represented sample (ingest false) is acked and not inserted", () => {
+		const memory = stubMemory({ ingest: vi.fn(() => false) });
+		const { db, posted, core } = memoryCore(memory);
+		core.handleMessage({
+			kind: "producerEvent",
+			eventId: "m1",
+			observation: memoryObs("m1", T0),
+		});
+		expect(memoryRows(db)).toBe(0);
+		expect(posted.some((m) => m.kind === "ack" && m.eventId === "m1")).toBe(
+			true,
+		);
+		expect(memory.apply).toHaveBeenCalledWith(expect.anything(), false);
+		expect(getMeta(db, "first_capture_at")).toBeNull();
+	});
+
+	it("answers memory queries with a correlated memoryResult", () => {
+		const { posted, core } = memoryCore(stubMemory());
+		const queries = [
+			{ name: "memoryRuns" },
+			{ name: "memorySeries", runId: "run-A", range: "run" },
+			{ name: "memoryFindings", runId: "run-A" },
+			{ name: "memoryTypical", runId: "run-A", hours: [0, 1] },
+		] satisfies InsightsQuery[];
+		queries.forEach((query, i) =>
+			core.handleMessage({ kind: "query", requestId: `mq-${i}`, query }),
+		);
+		const results = posted.filter(
+			(m): m is Extract<InsightsWorkerToMain, { kind: "memoryResult" }> =>
+				m.kind === "memoryResult",
+		);
+		expect(results.map((r) => r.requestId)).toEqual([
+			"mq-0",
+			"mq-1",
+			"mq-2",
+			"mq-3",
+		]);
+		expect(results[0]?.result).toEqual([]);
+		expect(results[2]?.result).toEqual([]);
+		expect(results[3]?.result).toEqual([null, null]);
+	});
+
+	it("a failing memory query posts a correlated queryError", () => {
+		const { db, posted, core } = memoryCore(stubMemory());
+		db.close();
+		core.handleMessage({
+			kind: "query",
+			requestId: "mq-x",
+			query: { name: "memoryRuns" },
+		});
+		expect(
+			posted.some((m) => m.kind === "queryError" && m.requestId === "mq-x"),
+		).toBe(true);
+	});
+
+	it("runs hourly once per hour of now (first tick runs it)", () => {
+		const memory = stubMemory();
+		const { clock, core } = memoryCore(memory);
+		core.tick();
+		expect(memory.hourly).toHaveBeenCalledTimes(1);
+		clock.now += HOUR - 1;
+		core.tick();
+		expect(memory.hourly).toHaveBeenCalledTimes(1);
+		clock.now += 1;
+		core.tick();
+		expect(memory.hourly).toHaveBeenCalledTimes(2);
+	});
+
+	it("a throwing hourly posts a memory error and the tick still posts status", () => {
+		const memory = stubMemory({
+			hourly: vi.fn(() => {
+				throw new Error("thin boom");
+			}),
+		});
+		const { posted, core } = memoryCore(memory);
+		core.tick();
+		expect(posted.some((m) => m.kind === "error" && m.scope === "memory")).toBe(
+			true,
+		);
+		expect(posted.some((m) => m.kind === "status")).toBe(true);
+	});
+
+	it("prunes findings with the retention cutoff on the daily prune", () => {
+		const { db, core } = memoryCore(stubMemory());
+		const dayStart = Date.parse("2026-11-30T00:00:00.000Z");
+		const cutoff = dayStart - 365 * 86_400_000;
+		const finding = (id: string, lastSeen: number) =>
+			upsertFinding(db, {
+				findingId: id,
+				appRunId: "run-old",
+				rule: "orphan-terminal",
+				process: "main",
+				subject: id,
+				severity: "critical",
+				state: "resolved",
+				firstSeen: lastSeen,
+				lastSeen,
+				acknowledgedAt: null,
+				evidence: {},
+			});
+		finding("expired", cutoff - 1);
+		finding("kept", cutoff);
+		core.tick();
+		expect(listFindings(db, "run-old").map((f) => f.findingId)).toEqual([
+			"kept",
+		]);
+	});
+
+	it("forwards memoryAck, memoryMonitor and memorySeedFindingForTest", () => {
+		const memory = stubMemory();
+		const { core } = memoryCore(memory);
+		const detail = { source: "sampler", message: "slow tick", ms: 25 } as const;
+		core.handleMessage({ kind: "memoryAck", findingId: "f1" });
+		core.handleMessage({ kind: "memoryMonitor", detail });
+		core.handleMessage({ kind: "memorySeedFindingForTest" });
+		expect(memory.ack).toHaveBeenCalledWith("f1");
+		expect(memory.monitor).toHaveBeenCalledWith(detail);
+		expect(memory.seedFindingForTest).toHaveBeenCalledTimes(1);
 	});
 });
