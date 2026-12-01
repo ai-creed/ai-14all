@@ -1,0 +1,1255 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Insights — memory view + warning badge (v1)</title>
+<style>
+/* ============================================================
+   Token blocks mirrored BYTE-VERBATIM from src/styles/tokens.css
+   (master @ 03f185a9, lines 10–333, 2026-12-02): the full :root block
+   (dark defaults) plus the complete [data-theme=light|warm|tui]
+   override blocks. Tailwind directives omitted (not tokens).
+   Dashboard frame scaffolding (.idb-*) is copied from the approved
+   precedent docs/design-specs/2026-07-28-insights-dashboard-prototype.html
+   so the memory view sits in the same shell. No new tokens.
+   ============================================================ */
+:root {
+	/* Sharp, square corners across all themes (docs/superpowers/specs/
+	 * 2026-06-23-tui-traits-to-all-themes-design.md §3.1). light/warm inherit
+	 * this; tui already declares 0. Zeros every border-radius: var(--radius*)
+	 * and rounded-sm/md/lg utility. Pills (rounded-full/999px) and dots (50%)
+	 * are deliberate shapes and keep their radius. */
+	--radius: 0rem;
+	--background: oklch(0.129 0.042 264.695);
+	--foreground: oklch(0.984 0.003 247.858);
+	--card: oklch(0.208 0.042 265.755);
+	--card-foreground: oklch(0.984 0.003 247.858);
+	--popover: oklch(0.208 0.042 265.755);
+	--popover-foreground: oklch(0.984 0.003 247.858);
+	--primary: oklch(0.929 0.013 255.508);
+	--primary-foreground: oklch(0.208 0.042 265.755);
+	--secondary: oklch(0.279 0.041 260.031);
+	--secondary-foreground: oklch(0.984 0.003 247.858);
+	--muted: oklch(0.279 0.041 260.031);
+	--muted-foreground: oklch(0.704 0.04 256.788);
+	--accent: oklch(0.279 0.041 260.031);
+	--accent-foreground: oklch(0.984 0.003 247.858);
+	--destructive: oklch(0.704 0.191 22.216);
+	--border: oklch(1 0 0 / 10%);
+	--input: oklch(1 0 0 / 15%);
+	--ring: oklch(0.551 0.027 264.364);
+
+	/* ---- legacy bridge: existing shell.css names -> shadcn tokens ---- */
+	--app-bg: var(--background);
+	--panel-bg: var(--card);
+	--panel-bg-elevated: var(--popover);
+	--panel-border: var(--border);
+	--panel-border-strong: var(--ring);
+	--text-primary: var(--foreground);
+	--text-secondary: var(--muted-foreground);
+	--text-muted: var(--muted-foreground);
+	--accent-strong: var(--secondary);
+	--warning: oklch(0.828 0.122 75);
+	--info: oklch(0.72 0.13 235);
+	--success: oklch(0.72 0.15 155);
+	--danger: var(--destructive);
+	--ready: oklch(0.72 0.1 220);
+	--accent: var(--primary);
+
+	--radius-sm: max(0px, calc(var(--radius) - 4px));
+	--radius-md: max(0px, calc(var(--radius) - 3px));
+	--radius-lg: max(0px, calc(var(--radius) - 2px));
+	--space-1: 4px;
+	--space-2: 8px;
+	--space-3: 12px;
+	--space-4: 16px;
+	--space-5: 20px;
+	--space-6: 24px;
+
+	/* Chrome border + pane separator + provider identity tokens. Defaults
+	 * live here WITH their per-theme overrides (spec §4.1: a custom property
+	 * overridden by any theme is a theme token). */
+	--shell-border-width: 1px;
+	--pane-border-sessions: var(--panel-border);
+	--pane-border-session-info: var(--panel-border);
+	--pane-border-terminal: var(--panel-border);
+	--pane-border-review: var(--panel-border);
+	/* Inline comment-thread textarea surface (review module, slice 6):
+	 * tokenized out of shell.css's `[data-theme="light"] .shell-inline-thread__
+	 * textarea` rule — a real per-theme color swap (dark/warm/tui write on the
+	 * app background; light instead uses the elevated popover surface for
+	 * contrast against its flat-white body), which spec §4.2 reserves for
+	 * tokens.css rather than a module's [data-theme] block. */
+	--inline-thread-textarea-bg: var(--app-bg);
+	--sha-color: #a78bfa;
+	--provider-claude: #d97706;
+	--provider-codex: #2563eb;
+	--provider-ezio: #d6519e;
+	--provider-cursor: #0891b2;
+	--provider-antigravity: #7c3aed;
+
+	/* Character-grid tokens: defaults mirror the tui values (1ch/1lh are
+	 * theme-agnostic units; no non-tui consumer exists today), so every
+	 * [data-theme]-declared token has its :root default here. */
+	--cell-w: 1ch;
+	--cell-h: 1lh;
+
+	/* Workspace panel type ladder (docs/design-specs/2026-06-24-workspace-panel-rework-design.md §5) */
+	--ws-fs-header: 11px;
+	--ws-fs-repo: 15px;
+	--ws-fs-branch: 13px;
+	--ws-fs-path: 12px;
+	--ws-fs-chip: 11px;
+	--rail: oklch(0.42 0.02 256); /* solid tree-rail (dark default) */
+
+	/* Syntax-highlighting tokens for markdown code blocks (spec D15/D16):
+	 * the GitHub-dark palette on the themed --popover code background.
+	 * --hljs-section lifted #1f6feb → #58a6ff (3.9:1 → 7.0:1) to clear the
+	 * 4.5:1 gate (hljs-contrast.test.ts); all others carried verbatim. */
+	--hljs-fg: #c9d1d9;
+	--hljs-comment: #8b949e;
+	--hljs-keyword: #ff7b72;
+	--hljs-entity: #d2a8ff;
+	--hljs-constant: #79c0ff;
+	--hljs-string: #a5d6ff;
+	--hljs-builtin: #ffa657;
+	--hljs-name: #7ee787;
+	--hljs-section: #58a6ff;
+	--hljs-bullet: #f2cc60;
+	--hljs-addition-fg: #aff5b4;
+	--hljs-addition-bg: #033a16;
+	--hljs-deletion-fg: #ffdcd7;
+	--hljs-deletion-bg: #67060c;
+
+	color: var(--foreground);
+	background: var(--background);
+}
+
+/* ---- shadcn default tokens: LIGHT ---- */
+[data-theme="light"] {
+	--background: oklch(1 0 0);
+	--foreground: oklch(0.129 0.042 264.695);
+	--card: oklch(1 0 0);
+	--card-foreground: oklch(0.129 0.042 264.695);
+	--popover: oklch(1 0 0);
+	--popover-foreground: oklch(0.129 0.042 264.695);
+	--primary: oklch(0.208 0.042 265.755);
+	--primary-foreground: oklch(0.984 0.003 247.858);
+	--secondary: oklch(0.968 0.007 247.896);
+	--secondary-foreground: oklch(0.208 0.042 265.755);
+	--muted: oklch(0.968 0.007 247.896);
+	/* WCAG AAA (docs/theme-wcag-aaa-spec.md): secondary text — labels,
+	 * placeholders, timestamps, metadata. 0.5 was 5.99:1 (AA only); 0.42 ->
+	 * 8.46:1 on the flat-white surface, clearing AAA's 7:1. Most pervasive muted
+	 * text, so the highest-impact legibility fix; also lifts placeholders,
+	 * blockquotes and table headers (which bridge to it). */
+	--muted-foreground: oklch(0.42 0.046 257.417);
+	--accent-foreground: oklch(0.208 0.042 265.755);
+	/* AAA: 0.52 was ~6.26:1 (AA); 0.45 -> 8.48:1. --danger bridges to this. */
+	--destructive: oklch(0.45 0.24 27.325);
+	--border: oklch(0.929 0.013 255.508);
+	/* control border (inputs/textareas via border-input): 0.929 was 1.23:1.
+	 * 0.6 -> ~3.9:1 (WCAG 1.4.11). --border (decorative pane dividers) is left
+	 * lighter on purpose so the UI does not turn boxy. */
+	--input: oklch(0.6 0.04 257);
+	/* focus ring: 0.704 was 2.63:1; 0.55 -> 4.85:1 (WCAG 2.4.11). */
+	--ring: oklch(0.55 0.04 256.788);
+	--rail: oklch(0.8 0.012 256);
+	--accent: var(--primary);
+	/* AAA: 0.52 was ~5.54:1 (AA); 0.42 -> 8.58:1. */
+	--info: oklch(0.42 0.17 250);
+	/* light did NOT define --warning, so it inherited dark's gold (0.828) =
+	 * 1.73:1. AAA accessible amber: 0.55 was ~5.07:1 on white but only 4.31:1 on
+	 * the old gradient top (sub-AA); 0.43 -> 8.51:1 on the flat-white surface. */
+	--warning: oklch(0.43 0.14 60);
+	/* AAA: darker green for the reviewed marker on the flat-white surface. */
+	--success: oklch(0.52 0.15 155);
+	--ready: oklch(0.55 0.11 230);
+
+	/* GitHub-light palette (migrated from the deleted hljs-light.css).
+	 * --hljs-builtin darkened #e36209 → #953800 (3.5:1 → 7.4:1) and
+	 * --hljs-addition-fg #22863a → #116329 (4.5:1 → 7.1:1 on its bg) to
+	 * clear the gate; all others carried verbatim. Keyword (4.57:1) and
+	 * name (4.65:1) pass with slim margin — do not darken the background. */
+	--hljs-fg: #24292e;
+	--hljs-comment: #6a737d;
+	--hljs-keyword: #d73a49;
+	--hljs-entity: #6f42c1;
+	--hljs-constant: #005cc5;
+	--hljs-string: #032f62;
+	--hljs-builtin: #953800;
+	--hljs-name: #22863a;
+	--hljs-section: #005cc5;
+	--hljs-bullet: #735c0f;
+	--hljs-addition-fg: #116329;
+	--hljs-addition-bg: #f0fff4;
+	--hljs-deletion-fg: #b31d28;
+	--hljs-deletion-bg: #ffeef0;
+
+	/* Neutral pane separators — match --panel-border (like the tui theme). */
+	--pane-border-sessions: var(--panel-border);
+	--pane-border-session-info: var(--panel-border);
+	--pane-border-terminal: var(--panel-border);
+	--pane-border-review: var(--panel-border);
+	/* Elevated popover surface reads better than the flat-white app background
+	 * for the inline-thread textarea (review module, slice 6). */
+	--inline-thread-textarea-bg: var(--panel-bg-elevated);
+	--sha-color: #6d4cbc;
+	--provider-claude: #b45309;
+	--provider-codex: #1d4ed8;
+	--provider-ezio: #b3247e;
+	--provider-cursor: #0e7490;
+	--provider-antigravity: #6d28d9;
+}
+
+/* ---- warm theme: existing palette via shadcn token names ---- */
+[data-theme="warm"] {
+	--background: #221c15;
+	--foreground: #f6efe4;
+	--card: #2a231b;
+	--card-foreground: #f6efe4;
+	--popover: #342c22;
+	--popover-foreground: #f6efe4;
+	--border: #4a3f31;
+	/* focus ring: #6d5b46 was 2.60:1; #9a8266 -> 4.63:1 (WCAG 2.4.11). Control
+	 * borders (--input) are inherited white/15% = 3.38:1, already AA. */
+	--ring: #9a8266;
+	--rail: #6b5d48;
+	--primary: #e58a5e;
+	--primary-foreground: #221c15;
+	--secondary: #3d2817;
+	--secondary-foreground: #f6efe4;
+	--muted: #3d2817;
+	--muted-foreground: #cab999;
+	--accent: #e58a5e;
+	--accent-foreground: #221c15;
+	--destructive: #d97058;
+	--warning: #dda85e;
+	--success: oklch(0.74 0.14 150);
+	--danger: #d97058;
+	--ready: #4f9d8f;
+	/* warm did not define --info -> inherited dark's blue. Pinned explicitly so
+	 * a future :root edit cannot silently change it (passes at 6.95:1). */
+	--info: oklch(0.72 0.13 235);
+
+	/* Warm-native code palette (spec D16): amber keyword family around
+	 * --primary #e58a5e, sand strings, khaki comments — every value picked
+	 * ≥ 4.5:1 on the warm --popover #342c22 (hljs-contrast.test.ts). */
+	--hljs-fg: #f6efe4;
+	--hljs-comment: #cab999;
+	--hljs-keyword: #e58a5e;
+	--hljs-entity: #e8a9a0;
+	--hljs-constant: #7cc0b0;
+	--hljs-string: #d9c39a;
+	--hljs-builtin: #dda85e;
+	--hljs-name: #a3c585;
+	--hljs-section: #f0a06c;
+	--hljs-bullet: #d9b573;
+	--hljs-addition-fg: #b8e0b9;
+	--hljs-addition-bg: #1e3620;
+	--hljs-deletion-fg: #f0c4b8;
+	--hljs-deletion-bg: #4a201a;
+
+	/* Warm theme: a dark espresso/umber take on the terminal surfaces — keeps
+	 * the terminal-ish dark feel but trades the cool blue-grey for warm
+	 * browns, ivory text, and a terracotta accent. Preview with
+	 * document.documentElement.setAttribute("data-theme", "warm"). */
+	/* Neutral pane separators — match --panel-border (like the tui theme). */
+	--pane-border-sessions: var(--panel-border);
+	--pane-border-session-info: var(--panel-border);
+	--pane-border-terminal: var(--panel-border);
+	--pane-border-review: var(--panel-border);
+	--sha-color: #c4a0db;
+	--provider-claude: #e58a5e;
+	--provider-codex: #5a9bd6;
+	--provider-ezio: #d97aae;
+	--provider-cursor: #22b8d0;
+	--provider-antigravity: #8b5cf6;
+}
+
+/* ---- Terminal UI theme: WebTUI-style stepped ladder on shadcn token names
+ * (docs/tui-css-spec.md §4). Dark-launch palette — opt-in via the Theme menu;
+ * preview with document.documentElement.setAttribute("data-theme", "tui").
+ * Ladder mapping: background=bg0, card/popover=bg1, muted/secondary/accent=bg2,
+ * border=bg3 (solid, never alpha), foreground=fg0, muted-foreground=fg2.
+ * --primary is the xterm dark cursor teal so chrome matches the terminal. ---- */
+[data-theme="tui"] {
+	--radius: 0rem;
+	--background: oklch(0.16 0.015 240);
+	--foreground: oklch(0.96 0.01 200);
+	--card: oklch(0.2 0.015 240);
+	--card-foreground: var(--foreground);
+	--popover: oklch(0.2 0.015 240);
+	--popover-foreground: var(--foreground);
+	--primary: oklch(0.78 0.13 175);
+	--primary-foreground: oklch(0.16 0.015 240);
+	--secondary: oklch(0.26 0.015 240);
+	--secondary-foreground: var(--foreground);
+	--muted: oklch(0.26 0.015 240);
+	--muted-foreground: oklch(0.68 0.02 230);
+	--accent: oklch(0.26 0.015 240);
+	--accent-foreground: var(--foreground);
+	--destructive: oklch(0.704 0.191 22.216);
+	/* tui did not define these -> inherited dark's values (both pass on the tui
+	 * dark surface). Pinned explicitly so a future :root edit can't break tui. */
+	--warning: oklch(0.828 0.122 75);
+	--info: oklch(0.72 0.13 235);
+	--success: oklch(0.74 0.13 165);
+	--ready: oklch(0.75 0.1 200);
+	--border: oklch(0.34 0.015 240);
+	--input: oklch(0.26 0.015 240);
+	--ring: var(--primary);
+	--rail: oklch(0.44 0.015 240);
+
+	/* Ladder-conformant code palette (spec D16, docs/tui-css-spec.md):
+	 * cursor-teal keywords + xterm-style accents on the bg1 --popover.
+	 * Literal oklch values (no var() — the contrast test parses literals);
+	 * keyword deliberately equals --primary's value. */
+	--hljs-fg: oklch(0.96 0.01 200);
+	--hljs-comment: oklch(0.7 0.02 230);
+	--hljs-keyword: oklch(0.78 0.13 175);
+	--hljs-entity: oklch(0.85 0.08 300);
+	--hljs-constant: oklch(0.8 0.1 235);
+	--hljs-string: oklch(0.87 0.06 140);
+	--hljs-builtin: oklch(0.8 0.11 65);
+	--hljs-name: oklch(0.85 0.12 145);
+	--hljs-section: oklch(0.75 0.12 210);
+	--hljs-bullet: oklch(0.83 0.1 90);
+	--hljs-addition-fg: oklch(0.85 0.1 150);
+	--hljs-addition-bg: oklch(0.3 0.05 150);
+	--hljs-deletion-fg: oklch(0.85 0.08 25);
+	--hljs-deletion-bg: oklch(0.3 0.08 25);
+
+	/* Character-grid tokens (spec §4.6): pin line-height so 1lh is
+	 * deterministic for cell-sized layout and box-drawing borders. */
+	line-height: 1.4;
+	--cell-w: 1ch;
+	--cell-h: 1lh;
+
+	/* Pane accent borders become solid full-opacity lines instead of rgba
+	 * washes — crisp 1px lines read as box-drawing (spec D3). */
+	--pane-border-sessions: var(--panel-border);
+	--pane-border-session-info: var(--panel-border);
+	--pane-border-terminal: var(--panel-border);
+	--pane-border-review: var(--panel-border);
+	/* Heavier chrome borders read as box-drawing rules. The 1px default for
+	 * `--shell-border-width` is declared above in :root block, and chrome
+	 * borders draw with `var(--shell-border-width) solid …`; here it widens to 2px. */
+	--shell-border-width: 2px;
+}
+
+/* ---- prototype-only page scaffolding (NOT an app token) ---- */
+:root {
+  --font-ui: "SF Mono", "SFMono-Regular", ui-monospace, Menlo, Monaco, monospace;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  background: var(--background);
+  color: var(--foreground);
+  display: flex;
+  gap: 28px;
+  padding: 24px;
+  box-sizing: border-box;
+  align-items: stretch; /* v5: stage fills the viewport — judge full-size at 27" fullscreen */
+  overflow: hidden;
+}
+/* per-theme page washes, mirroring src/styles/base.css body rules */
+[data-theme="dark"] body { background: radial-gradient(circle at top, #10181f 0%, var(--background) 55%); }
+[data-theme="warm"] body { background: radial-gradient(circle at top, #2c2318 0%, var(--background) 60%); }
+[data-theme="tui"] body { background: var(--background); line-height: 1.4; }
+
+button { font: inherit; }
+button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  * { transition-duration: 0s !important; animation-duration: 0s !important; }
+}
+/* AC7: tui renders with ZERO motion — state changes snap. Extends the app's
+   tui teardown precedent (src/styles/base.css zeroes animation/transition
+   durations under tui); the implementation carries this as an .idb-scoped
+   override in src/styles/modules/insights.css. */
+[data-theme="tui"] * {
+  transition-duration: 0s !important;
+  animation-duration: 0s !important;
+}
+
+/* ---------------- Controls column ---------------- */
+.controls { width: 264px; flex-shrink: 0; font-size: 12px; line-height: 1.5; overflow-y: auto; }
+.controls h1 { font-size: 15px; margin: 0 0 4px; letter-spacing: .02em; }
+.controls .sub { color: var(--muted-foreground); margin: 0 0 18px; }
+.controls .group { margin-bottom: 18px; }
+.controls .lbl {
+  text-transform: uppercase; letter-spacing: .08em; font-size: 10px;
+  color: var(--muted-foreground); margin-bottom: 6px;
+}
+.controls .row { display: flex; flex-wrap: wrap; gap: 4px; }
+.ctl-btn {
+  background: none; color: var(--muted-foreground);
+  border: var(--shell-border-width) solid var(--border);
+  border-radius: 0; padding: 3px 10px; font-size: 11px; cursor: pointer;
+  transition: color 150ms ease, border-color 150ms ease, background 150ms ease;
+}
+.ctl-btn:hover { color: var(--foreground); border-color: var(--muted-foreground); }
+.ctl-btn.on { background: var(--muted); color: var(--foreground); }
+.controls .note { color: var(--muted-foreground); font-size: 11px; }
+.controls .note b { color: var(--foreground); font-weight: 600; }
+.controls .note p { margin: 0 0 8px; }
+
+/* ---------------- Stage ---------------- */
+.stage { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
+.stage-cap { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted-foreground); }
+
+/* v5 full-size contract: the shell fills its host — the overlay's main-column
+   rect or the detached window's viewport — instead of floating as a 1080px
+   card. Charts grow to split the leftover height (min-heights below are the
+   old fixed heights, so small windows never get SMALLER charts than v4; when
+   the host is shorter than the minimums the body scrolls instead). */
+.idb-shell { width: 100%; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.idb-titlebar {
+  display: none;
+  align-items: center; gap: var(--space-2);
+  padding: 5px var(--space-3);
+  background: var(--popover);
+  border: var(--shell-border-width) solid var(--border);
+  border-bottom: none;
+  font-size: 10px; color: var(--muted-foreground);
+  letter-spacing: .04em;
+}
+.idb-shell.is-window .idb-titlebar { display: flex; }
+.idb-titlebar .tb-title { flex: 1; text-align: center; }
+.tb-btn {
+  background: none; border: none; color: var(--muted-foreground);
+  cursor: pointer; font-size: 10px; padding: 1px 6px;
+  transition: color 150ms ease;
+}
+.tb-btn:hover { color: var(--foreground); }
+
+/* ---------------- Dashboard frame ---------------- */
+.idb-frame {
+  background: var(--card);
+  border: var(--shell-border-width) solid var(--border);
+  border-radius: 0;
+  display: flex; flex-direction: column;
+  flex: 1; min-height: 0;
+}
+/* body region grows between the fixed head/stats and the fixed footer; it is
+   the scroll container when the host is too short for the chart minimums. */
+.idb-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
+/* min-height stays auto here (and on the grids): content height is the shrink
+   floor, so a too-short host makes .idb-body scroll instead of clipping rows */
+#ov-body { flex: 1; display: flex; flex-direction: column; }
+.idb-head {
+  display: flex; align-items: center; gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: var(--shell-border-width) solid var(--border);
+}
+.idb-title {
+  font-size: 11px; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+.idb-title b { color: var(--foreground); font-weight: 600; }
+.idb-head .spacer { flex: 1; }
+.idb-seg {
+  display: inline-flex; background: var(--background);
+  border: var(--shell-border-width) solid var(--border);
+  border-radius: 0; overflow: hidden;
+}
+.idb-seg button {
+  padding: 3px 10px; font-size: 10px; letter-spacing: .04em;
+  color: var(--muted-foreground); background: none; border: none; cursor: pointer;
+  transition: color 150ms ease, background 150ms ease;
+}
+.idb-seg button.on { background: var(--popover); color: var(--foreground); }
+.idb-seg button:hover:not(.on) { color: var(--foreground); }
+.idb-act {
+  background: none; border: var(--shell-border-width) solid var(--border);
+  color: var(--muted-foreground); border-radius: 0;
+  padding: 2px var(--space-2); font-size: 10px; cursor: pointer;
+  white-space: nowrap; display: inline-flex; align-items: center; gap: var(--space-1);
+  transition: color 150ms ease, border-color 150ms ease;
+}
+.idb-act:hover { border-color: var(--muted-foreground); color: var(--foreground); }
+.idb-shell.is-window .idb-act--detach { display: none; }
+
+/* headline stat tiles */
+.idb-stats {
+  display: grid; grid-template-columns: repeat(4, 1fr);
+  border-bottom: var(--shell-border-width) solid var(--border);
+}
+.idb-stat {
+  padding: var(--space-3);
+  border-right: var(--shell-border-width) solid var(--border);
+  min-width: 0;
+}
+.idb-stat:last-child { border-right: none; }
+.idb-stat .k {
+  font-size: 9px; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--muted-foreground); margin-bottom: 6px;
+}
+.idb-stat .v {
+  font-size: 22px; font-weight: 700; color: var(--foreground);
+  font-variant-numeric: tabular-nums; line-height: 1.1;
+}
+.idb-stat .s { font-size: 10px; color: var(--muted-foreground); margin-top: 4px; font-variant-numeric: tabular-nums; }
+.idb-stat .s .ok { color: var(--success); }
+.idb-stat .s .warn { color: var(--warning); }
+.idb-stat .s .bad { color: var(--danger); }
+
+/* widget grid (overview) — each row takes an equal share of the leftover
+   height on top of its content minimum (charts keep their v4 heights as
+   floors and grow from there) */
+.idb-grid { display: grid; grid-template-columns: 2fr 1fr; flex: 1; }
+.idb-cell {
+  padding: var(--space-3);
+  border-bottom: var(--shell-border-width) solid var(--border);
+  border-right: var(--shell-border-width) solid var(--border);
+  min-width: 0;
+  display: flex; flex-direction: column;
+}
+.idb-cell:nth-child(2n) { border-right: none; }
+.idb-grid--half { grid-template-columns: 1fr 1fr; }
+.idb-grid--half .idb-cell { border-bottom: none; }
+.idb-cell-h {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: var(--space-2); gap: var(--space-2);
+}
+.idb-cell-h .k {
+  font-size: 9px; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.idb-legend { display: flex; gap: var(--space-2); font-size: 9px; color: var(--muted-foreground); text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; }
+.idb-legend .sw { display: inline-block; width: 8px; height: 8px; margin-right: 3px; vertical-align: -1px; border-radius: 0; }
+
+/* area chart (implementation: shadcn ChartContainer + Recharts AreaChart) */
+.idb-area { width: 100%; flex: 1 1 0; min-height: 150px; display: block; }
+.idb-area .grid-line { stroke: var(--border); stroke-width: 1; }
+.idb-area .axis-t { font-size: 8px; fill: var(--muted-foreground); font-family: var(--font-ui); }
+.idb-area .area-foc { fill: var(--muted-foreground); fill-opacity: .18; stroke: var(--muted-foreground); stroke-width: 1.5; }
+.idb-area .area-eng { fill: var(--primary); fill-opacity: .28; stroke: var(--primary); stroke-width: 2; }
+.idb-area .today-line { stroke: var(--primary); stroke-width: 1; }
+.idb-area .cap-line { stroke: var(--border); stroke-width: 1; }
+.idb-labels { display: flex; gap: 2px; margin-top: 3px; }
+.idb-label {
+  flex: 1; min-width: 2px; overflow: hidden; font-size: 8px; line-height: 1.2;
+  text-align: center; color: var(--muted-foreground);
+}
+.idb-label.is-today { color: var(--primary); font-weight: 700; }
+.idb-labels.is-sparse .idb-label { overflow: visible; white-space: nowrap; text-align: left; }
+
+/* rhythm: 24 hour columns */
+.idb-rhythm { display: flex; align-items: flex-end; gap: 1px; flex: 1 1 0; min-height: 150px; }
+.idb-rcol { flex: 1; min-width: 2px; background: none; display: flex; flex-direction: column; justify-content: flex-end; height: 100%; }
+.idb-rcol .fill { width: 100%; background: var(--primary); }
+.idb-rcol.is-off .fill { background: var(--muted); }
+.idb-rlabels { display: flex; gap: 1px; margin-top: 3px; }
+.idb-rlabel { flex: 1; min-width: 2px; font-size: 8px; text-align: center; color: var(--muted-foreground); overflow: visible; white-space: nowrap; }
+
+/* stacked bar charts (implementation: shadcn BarChart, stacked) */
+.idb-bars { display: flex; align-items: flex-end; gap: 2px; flex: 1 1 0; min-height: 110px; }
+.idb-bars.is-dense { gap: 1px; }
+.idb-bcol {
+  flex: 1; min-width: 2px; display: flex; flex-direction: column-reverse;
+  align-items: stretch; height: 100%; justify-content: flex-start;
+}
+.idb-bcol .seg { width: 100%; }
+.idb-bcol.is-today { min-height: 2px; box-shadow: inset 0 -2px 0 0 var(--primary); }
+.idb-bcol.is-precapture { min-height: 2px; box-shadow: inset 0 -2px 0 0 var(--border); }
+.seg--done { background: var(--success); }
+.seg--halted { background: var(--warning); }
+.seg--failed { background: var(--danger); }
+.seg--claude { background: var(--provider-claude); }
+.seg--codex { background: var(--provider-codex); }
+.seg--ezio { background: var(--provider-ezio); }
+.sw--done { background: var(--success); }
+.sw--halted { background: var(--warning); }
+.sw--failed { background: var(--danger); }
+.sw--claude { background: var(--provider-claude); }
+.sw--codex { background: var(--provider-codex); }
+.sw--ezio { background: var(--provider-ezio); }
+.sw--eng { background: var(--primary); }
+.sw--foc { background: var(--muted-foreground); }
+
+/* ---------------- workspace view ---------------- */
+.idb-ws { padding: var(--space-3); }
+.idb-ws-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) auto minmax(140px, 1fr) 76px 76px;
+  gap: 0 var(--space-3);
+  align-items: center;
+}
+.idb-ws-grid .hd {
+  font-size: 9px; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--muted-foreground); padding-bottom: 6px;
+  border-bottom: var(--shell-border-width) solid var(--border);
+}
+.idb-ws-grid .hd.r, .idb-ws-grid .cell.r { text-align: right; }
+.idb-ws-grid .cell {
+  padding: 7px 0;
+  border-bottom: var(--shell-border-width) solid var(--border);
+  font-variant-numeric: tabular-nums; font-size: 11px;
+  min-width: 0;
+}
+.idb-ws-grid .row-last .cell { border-bottom: none; }
+.ws-name { font-size: 12px; color: var(--foreground); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ws-path { font-size: 10px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ws-runs { white-space: nowrap; color: var(--muted-foreground); }
+.ws-runs .ok { color: var(--success); }
+.ws-runs .warn { color: var(--warning); }
+.ws-runs .bad { color: var(--danger); }
+.ws-share { height: 6px; background: none; display: flex; }
+.ws-share .p { height: 100%; }
+.ws-share .p--claude { background: var(--provider-claude); }
+.ws-share .p--codex { background: var(--provider-codex); }
+.ws-share .p--ezio { background: var(--provider-ezio); }
+.ws-tok { color: var(--foreground); font-weight: 600; }
+.ws-cost { color: var(--muted-foreground); }
+.idb-ws-total {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) auto minmax(140px, 1fr) 76px 76px;
+  gap: 0 var(--space-3);
+  border-top: var(--shell-border-width) solid var(--border);
+  margin-top: -1px; padding: 8px 0 0;
+  font-variant-numeric: tabular-nums; font-size: 11px; font-weight: 700;
+  color: var(--foreground);
+}
+.idb-ws-total .r { text-align: right; }
+.idb-ws-note { margin-top: var(--space-3); font-size: 10px; color: var(--muted-foreground); }
+.idb-ws-note .g { color: var(--info); }
+
+/* footer */
+.idb-foot {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: var(--space-2) var(--space-3);
+  border-top: var(--shell-border-width) solid var(--border);
+  font-size: 10px; color: var(--muted-foreground);
+}
+.idb-foot .is-partial { color: var(--warning); }
+
+/* ---------------- data states ---------------- */
+.idb-state { display: none; padding: var(--space-6) var(--space-4); text-align: center; }
+.idb-state .glyph { font-size: 26px; color: var(--muted-foreground); display: block; margin-bottom: var(--space-2); }
+.idb-state .h { font-size: 13px; color: var(--foreground); font-weight: 600; margin-bottom: 4px; }
+.idb-state .p { font-size: 11px; color: var(--muted-foreground); margin: 0 auto var(--space-3); max-width: 420px; line-height: 1.5; }
+.idb-state--error .glyph, .idb-state--error .h { color: var(--danger); }
+.idb-shell.state-loading .idb-stat .v { color: var(--muted-foreground); }
+.idb-shell.state-loading .idb-body { display: none; }
+.idb-shell.state-loading .idb-loading-line { display: block; }
+.idb-loading-line { display: none; font-size: 11px; color: var(--muted-foreground); padding: var(--space-6) 0; text-align: center; }
+.idb-shell.state-empty .idb-stats, .idb-shell.state-empty .idb-body,
+.idb-shell.state-error .idb-stats, .idb-shell.state-error .idb-body { display: none; }
+.idb-shell.state-empty .idb-state--empty { display: block; }
+.idb-shell.state-error .idb-state--error { display: block; }
+/* view switching */
+#ws-body { display: none; }
+.idb-shell.view-ws #ov-body { display: none; }
+.idb-shell.view-ws #ws-body { display: block; flex: 1; }
+
+/* ================= memory view (new in this prototype) ================= */
+
+/* --- main-chrome strip mock + badge --- */
+.chrome-mock {
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  background: var(--card);
+  border: var(--shell-border-width) solid var(--border);
+  font-size: 11px; color: var(--muted-foreground);
+}
+.chrome-mock .crumb { color: var(--foreground); font-weight: 600; }
+.chrome-mock .crumb-b { color: var(--muted-foreground); }
+.chrome-mock .spacer { flex: 1; }
+.chip-btn {
+  position: relative;
+  background: none; color: var(--muted-foreground);
+  border: var(--shell-border-width) solid var(--border);
+  border-radius: 0; padding: 2px var(--space-2); font-size: 11px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: var(--space-1);
+}
+.chip-btn:hover { color: var(--foreground); border-color: var(--muted-foreground); }
+/* the quiet badge: one 6px status dot, top-right of the Insights chip.
+   Status color + the chip's title/aria text carry meaning (never color alone). */
+.mem-badge {
+  display: none;
+  width: 6px; height: 6px; border-radius: 50%;
+  position: absolute; top: 2px; right: 2px;
+}
+.chip-btn[data-mem="warning"] .mem-badge { display: block; background: var(--warning); }
+.chip-btn[data-mem="critical"] .mem-badge { display: block; background: var(--danger); }
+.chip-tip {
+  display: none;
+  position: absolute; top: calc(100% + 4px); right: 0; z-index: 5;
+  background: var(--popover); color: var(--popover-foreground);
+  border: var(--shell-border-width) solid var(--border);
+  padding: var(--space-1) var(--space-2); font-size: 10px; white-space: nowrap;
+}
+.chip-btn[data-mem]:not([data-mem="none"]):hover .chip-tip,
+.chip-btn[data-mem]:not([data-mem="none"]):focus-visible .chip-tip { display: block; }
+.chip-tip .w { color: var(--warning); }
+.chip-tip .c { color: var(--danger); }
+
+/* --- memory view layout --- */
+#mem-body { display: none; flex: 1; flex-direction: column; }
+.idb-shell.view-mem #ov-body { display: none; }
+.idb-shell.view-mem #mem-body { display: flex; }
+.idb-shell:not(.view-mem) .mem-only { display: none; }
+.mem-run { position: relative; }
+.mem-runlist {
+  display: none; position: absolute; top: calc(100% + 4px); right: 0; z-index: 6;
+  min-width: 360px; background: var(--popover);
+  border: var(--shell-border-width) solid var(--border);
+  font-size: 10px;
+}
+.mem-run.open .mem-runlist { display: block; }
+.mem-runlist button {
+  display: grid; grid-template-columns: 1fr 70px 70px 64px; gap: var(--space-2);
+  width: 100%; text-align: left; background: none; border: none;
+  border-bottom: var(--shell-border-width) solid var(--border);
+  padding: 5px var(--space-2); color: var(--muted-foreground); cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.mem-runlist button:last-child { border-bottom: none; }
+.mem-runlist button:hover, .mem-runlist button.on { background: var(--muted); color: var(--foreground); }
+.mem-runlist .hd { color: var(--muted-foreground); text-transform: uppercase; letter-spacing: .08em; font-size: 9px; cursor: default; }
+.mem-runlist .hd:hover { background: none; color: var(--muted-foreground); }
+.mem-runlist .w { color: var(--warning); }
+
+.mem-grid { display: grid; grid-template-columns: 2fr 1fr; }
+.mem-procs { display: grid; grid-template-columns: repeat(4, 1fr); }
+.mem-procs .idb-cell:nth-child(2n) { border-right: var(--shell-border-width) solid var(--border); }
+.mem-procs .idb-cell:last-child { border-right: none; }
+
+/* total-over-run chart */
+.mem-chart { width: 100%; height: 190px; display: block; overflow: visible; }
+.mem-chart .grid-line { stroke: var(--border); stroke-width: 1; }
+.mem-chart .axis-t { font-size: 8px; fill: var(--muted-foreground); font-family: var(--font-ui); }
+.mem-chart .band { fill: var(--muted); }
+.mem-chart .total { fill: none; stroke: var(--primary); stroke-width: 2; stroke-linejoin: round; }
+.mem-chart .term { fill: none; stroke: var(--muted-foreground); stroke-width: 2; stroke-linejoin: round; }
+.mem-chart .marker { stroke: var(--warning); stroke-width: 1; }
+.mem-chart .marker-t { fill: var(--warning); font-size: 9px; font-weight: 700; font-family: var(--font-ui); }
+.mem-chart .marker.is-notice { stroke: var(--info); }
+.mem-chart .marker-t.is-notice { fill: var(--info); }
+.mem-chart .xhair { stroke: var(--muted-foreground); stroke-width: 1; display: none; }
+.mem-chart .xdot { fill: var(--primary); stroke: var(--card); stroke-width: 2; display: none; }
+.mem-chart-wrap { position: relative; }
+.mem-tip {
+  display: none; position: absolute; top: 0; pointer-events: none;
+  background: var(--popover); color: var(--popover-foreground);
+  border: var(--shell-border-width) solid var(--border);
+  padding: var(--space-1) var(--space-2); font-size: 10px; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.mem-tip .k { color: var(--muted-foreground); }
+.sw--band { background: var(--muted); outline: 1px solid var(--border); outline-offset: -1px; }
+.sw--total { background: var(--primary); }
+.sw--term { background: var(--muted-foreground); }
+.sw--heap { background: var(--muted-foreground); }
+
+/* per-process small multiples (shared y-scale across all four) */
+.mem-mini { width: 100%; height: 70px; display: block; }
+.mem-mini .fp { fill: none; stroke: var(--primary); stroke-width: 2; }
+.mem-mini .heap { fill: none; stroke: var(--muted-foreground); stroke-width: 2; }
+.mem-mini .grid-line { stroke: var(--border); stroke-width: 1; }
+.mem-pv { font-size: 16px; font-weight: 700; color: var(--foreground); font-variant-numeric: tabular-nums; }
+.mem-ps { font-size: 10px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; margin-bottom: var(--space-1); }
+.mem-ps .warn { color: var(--warning); }
+
+/* findings list */
+.mem-finds { display: flex; flex-direction: column; gap: 0; overflow: auto; }
+.mem-find {
+  display: grid; grid-template-columns: 14px 1fr; gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border-bottom: var(--shell-border-width) solid var(--border);
+  font-size: 11px;
+}
+.mem-find:last-child { border-bottom: none; }
+.mem-find .g { font-weight: 700; }
+.mem-find.is-warning .g { color: var(--warning); }
+.mem-find.is-critical .g { color: var(--danger); }
+.mem-find.is-notice .g { color: var(--info); }
+.mem-find .t { color: var(--foreground); font-weight: 600; }
+.mem-find .sev { font-size: 9px; letter-spacing: .06em; text-transform: uppercase; margin-left: var(--space-1); }
+.mem-find.is-warning .sev { color: var(--warning); }
+.mem-find.is-critical .sev { color: var(--danger); }
+.mem-find.is-notice .sev { color: var(--info); }
+.mem-find .d { color: var(--muted-foreground); font-size: 10px; margin-top: 2px; line-height: 1.45; }
+.mem-find .ref { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); align-items: center; margin-top: 4px; font-size: 10px; color: var(--muted-foreground); }
+.mem-find .ref code { color: var(--foreground); white-space: nowrap; }
+.mem-none { font-size: 11px; color: var(--muted-foreground); padding: var(--space-2) 0; }
+.mem-none .ok { color: var(--success); }
+
+/* terminals table */
+.mem-tt { padding: var(--space-3); }
+.mem-tt-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) 72px 70px 78px 78px 78px minmax(90px, 1fr) 64px;
+  gap: 0 var(--space-3); align-items: center;
+}
+.mem-tt-grid .hd {
+  font-size: 9px; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--muted-foreground); padding-bottom: 6px;
+  border-bottom: var(--shell-border-width) solid var(--border);
+  white-space: nowrap;
+}
+.mem-tt-grid .r { text-align: right; }
+.mem-tt-grid .cell {
+  padding: 6px 0; border-bottom: var(--shell-border-width) solid var(--border);
+  font-variant-numeric: tabular-nums; font-size: 11px; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mem-tt-grid .row-total .cell { font-weight: 700; color: var(--foreground); border-bottom: none; }
+.mem-tt-grid .row-other .cell { color: var(--muted-foreground); }
+.tt-name { color: var(--foreground); }
+.tt-name .ws { color: var(--muted-foreground); }
+.tt-state { color: var(--muted-foreground); }
+.tt-state.live { color: var(--success); }
+.tt-state.orphan { color: var(--danger); }
+.tt-state.exited { color: var(--muted-foreground); }
+.tt-sw { display: inline-block; width: 8px; height: 8px; margin-right: 4px; vertical-align: -1px; }
+.tt-sw--claude { background: var(--provider-claude); }
+.tt-sw--codex { background: var(--provider-codex); }
+.tt-sw--shell { background: var(--muted-foreground); }
+.tt-bar { height: 6px; display: flex; background: var(--muted); }
+.tt-bar .p { height: 100%; background: var(--primary); }
+.tt-delta.up { color: var(--warning); }
+.tt-delta { color: var(--muted-foreground); }
+.mem-tt-note { margin-top: var(--space-2); font-size: 10px; color: var(--muted-foreground); line-height: 1.5; }
+.mem-tt-note b { color: var(--foreground); font-weight: 600; }
+
+/* memory-specific states */
+.idb-state--off .glyph { color: var(--muted-foreground); }
+.idb-shell.state-off .idb-stats, .idb-shell.state-off .idb-body { display: none; }
+.idb-shell.state-off .idb-state--off { display: block; }
+.idb-state--off { display: none; }
+.idb-shell.view-mem .idb-stats--ov { display: none; }
+.idb-shell:not(.view-mem) .idb-stats--mem { display: none; }
+</style>
+</head>
+<body>
+<div class="controls">
+  <h1>Insights · memory</h1>
+  <p class="sub">prototype v1 · 2026-12-02 · memory view + quiet warning badge</p>
+
+  <div class="group">
+    <div class="lbl">theme</div>
+    <div class="row" id="ctl-theme">
+      <button class="ctl-btn on" data-v="dark">dark</button>
+      <button class="ctl-btn" data-v="light">light</button>
+      <button class="ctl-btn" data-v="warm">warm</button>
+      <button class="ctl-btn" data-v="tui">tui</button>
+    </div>
+  </div>
+  <div class="group">
+    <div class="lbl">scenario</div>
+    <div class="row" id="ctl-scn">
+      <button class="ctl-btn on" data-v="leak">findings</button>
+      <button class="ctl-btn" data-v="healthy">healthy</button>
+    </div>
+  </div>
+  <div class="group">
+    <div class="lbl">data state</div>
+    <div class="row" id="ctl-state">
+      <button class="ctl-btn on" data-v="live">live</button>
+      <button class="ctl-btn" data-v="loading">loading</button>
+      <button class="ctl-btn" data-v="empty">empty</button>
+      <button class="ctl-btn" data-v="off">capture off</button>
+      <button class="ctl-btn" data-v="error">error</button>
+    </div>
+  </div>
+  <div class="group note">
+    <p><b>badge</b> — one 6px dot on the existing Insights chip, colored by the highest open finding (warning = gold, critical = red). Hover/focus shows a one-line summary; click opens Insights on the memory view. No toast, no sound, no count.</p>
+    <p><b>measured vs est.</b> — process numbers are OS footprints (measured). Per-terminal numbers are rows × cols × 12 B for the renderer xterm and the main-process copy (estimated). The gap is shown as its own "not attributed" row so nothing is double-counted.</p>
+    <p><b>findings</b> — each carries a log ref; the full evidence is one JSONL line in <b>logs/memory-warnings.jsonl</b> for agents to read.</p>
+    <p><b>runs</b> — "this run" covers launch → now; earlier runs are picked from the run list. The band is your typical range at the same uptime (p25–p75, last 10 runs).</p>
+  </div>
+</div>
+
+<div class="stage">
+  <div class="stage-cap">main window chrome — Insights chip with badge</div>
+  <div class="chrome-mock">
+    <span class="crumb">blackroom</span><span class="crumb-b">/ main</span>
+    <span class="spacer"></span>
+    <button class="chip-btn">Plugins</button>
+    <button class="chip-btn" id="ins-chip" data-mem="critical" aria-label="Insights dashboard — memory: 1 critical, 1 warning finding">
+      Insights<span class="mem-badge"></span>
+      <span class="chip-tip" id="chip-tip"></span>
+    </button>
+  </div>
+
+  <div class="stage-cap">insights dashboard — overlay host</div>
+  <div class="idb-shell view-mem" id="shell">
+    <div class="idb-frame">
+      <div class="idb-head">
+        <div class="idb-title"><b>insights</b> · <span id="title-sub">memory</span></div>
+        <div class="idb-seg" id="view-seg">
+          <button data-v="ov">overview</button>
+          <button data-v="ws">workspaces</button>
+          <button data-v="mem" class="on">memory</button>
+        </div>
+        <span class="spacer"></span>
+        <div class="mem-only mem-run" id="mem-run">
+          <button class="idb-act" id="run-btn" aria-haspopup="listbox">this run · since fri 14:02 · 4d 10h ▾</button>
+          <div class="mem-runlist" role="listbox" id="runlist"></div>
+        </div>
+        <div class="idb-seg mem-only" id="range-seg">
+          <button data-v="1h">1h</button>
+          <button data-v="24h">24h</button>
+          <button data-v="run" class="on">whole run</button>
+        </div>
+        <button class="idb-act idb-act--detach">⧉ detach</button>
+        <button class="idb-act">✕</button>
+      </div>
+
+      <div class="idb-stats idb-stats--mem" id="mem-stats"></div>
+      <div class="idb-loading-line">querying local store…</div>
+
+      <div class="idb-state idb-state--empty">
+        <span class="glyph">◌</span>
+        <div class="h">no memory samples yet</div>
+        <p class="p">sampling starts when the app launches with insights enabled · the first samples appear within a minute</p>
+      </div>
+      <div class="idb-state idb-state--off">
+        <span class="glyph">○</span>
+        <div class="h">memory capture is off</div>
+        <p class="p">memory sampling is part of insights capture · turn insights on in settings to record app memory over time</p>
+        <button class="idb-act">open settings</button>
+      </div>
+      <div class="idb-state idb-state--error">
+        <span class="glyph">!</span>
+        <div class="h">insights store unavailable</div>
+        <p class="p">memory samples could not be read · they are still being recorded and will recover on retry</p>
+        <button class="idb-act">retry</button>
+      </div>
+
+      <div class="idb-body">
+        <div id="ov-body" style="padding: var(--space-6); color: var(--muted-foreground); font-size: 11px;">overview / workspaces views are unchanged — see docs/design-specs/2026-07-28-insights-dashboard-prototype.html</div>
+
+        <div id="mem-body">
+          <div class="mem-grid">
+            <div class="idb-cell">
+              <div class="idb-cell-h">
+                <span class="k">app memory · measured</span>
+                <span class="idb-legend">
+                  <span><span class="sw sw--total"></span>app total</span>
+                  <span><span class="sw sw--term"></span>terminals (est.)</span>
+                  <span><span class="sw sw--band"></span>your typical</span>
+                </span>
+              </div>
+              <div class="mem-chart-wrap" id="chart-wrap">
+                <svg class="mem-chart" id="chart" viewBox="0 0 1000 190" preserveAspectRatio="none" role="img" aria-label="App memory over this run"></svg>
+                <div class="mem-tip" id="tip"></div>
+              </div>
+              <div class="idb-labels is-sparse" id="xlabels"></div>
+            </div>
+            <div class="idb-cell">
+              <div class="idb-cell-h"><span class="k">findings · this run</span><span class="idb-legend" id="find-count"></span></div>
+              <div class="mem-finds" id="finds"></div>
+            </div>
+          </div>
+
+          <div class="mem-procs" id="procs"></div>
+
+          <div class="mem-tt">
+            <div class="idb-cell-h"><span class="k">terminals · what ai-14all holds per session</span><span class="idb-legend">sorted by total · est.</span></div>
+            <div class="mem-tt-grid" id="tt"></div>
+            <div class="mem-tt-note">
+              <b>est.</b> = rows held × cols × 12 B (xterm cell storage) in the renderer and in the main-process copy; drawing layer and DOM are not included. <b>not attributed</b> = measured process total − all terminal estimates — Electron/Chromium baseline, app UI, caches; steady growth here is what the leak checks watch. CLI processes running inside terminals (claude, codex, node) are separate processes and are not counted.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="idb-foot">
+        <span id="foot-l"></span>
+        <span>updated 00:41:12 · local store · no network</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ---------- fake but realistic data. now = wed 2026-12-02 00:41.
+   This run launched fri 2026-11-27 14:02 (4d 10h 39m). Numbers echo the
+   2026-12-02 hand measurement: main 555 MB, renderer 486 MB, GPU 295 MB,
+   helpers ~165 MB, 9 live terminal sessions. ---------- */
+const RUN_START = new Date(2026, 10, 27, 14, 2).getTime();
+const NOW = new Date(2026, 11, 2, 0, 41).getTime();
+const H = 3600e3;
+const STEP = 0.5 * H;               // 30-min buckets once thinned
+const N = Math.floor((NOW - RUN_START) / STEP) + 1;
+const MB = 1;
+let scenario = "leak";
+
+function smooth(i, seed) { return Math.sin(i * 0.37 + seed) * 6 + Math.sin(i * 0.11 + seed * 2) * 9; }
+
+function buildSeries() {
+  const total = [], term = [], bandLo = [], bandHi = [];
+  for (let i = 0; i < N; i++) {
+    const hrs = i * 0.5;
+    const warm = Math.min(1, hrs / 20);               // sessions opened over the first day
+    const termEst = 40 + 150 * warm + (scenario === "leak" ? Math.max(0, hrs - 40) * 0.25 : 0);
+    let base = 620 + 560 * warm + smooth(i, 1);
+    if (scenario === "leak") base += Math.max(0, hrs - 55) * 4.1 + Math.max(0, hrs - 80) * 2.2;
+    else base += 40 * Math.min(1, hrs / 60);
+    total.push(base + termEst - 40);
+    term.push(termEst);
+    bandLo.push(560 + 340 * warm);
+    bandHi.push(820 + 480 * warm);
+  }
+  return { total, term, bandLo, bandHi };
+}
+
+const PROCS = () => scenario === "leak" ? [
+  { name: "main", fp: 555, heap: 212, note: "heap 212 MB · 9 terminal copies" , flat: true },
+  { name: "renderer", fp: 486, heap: 268, note: '<span class="warn">heap +4.1 MB/h for 26 h</span>', creep: true },
+  { name: "gpu", fp: 295, heap: null, note: "no JS heap" },
+  { name: "helpers ×4", fp: 186, heap: 64, note: "insights worker 120 · usage 38 · net 7 · other 21" },
+] : [
+  { name: "main", fp: 498, heap: 188, note: "heap 188 MB · 9 terminal copies", flat: true },
+  { name: "renderer", fp: 401, heap: 196, note: "heap 196 MB · flat after GC" },
+  { name: "gpu", fp: 281, heap: null, note: "no JS heap" },
+  { name: "helpers ×4", fp: 179, heap: 61, note: "insights worker 116 · usage 37 · net 7 · other 19" },
+];
+
+const TERMS = () => {
+  const rows = [
+    { ws: "blackroom", s: "main", t: "claude", kind: "claude", state: "live", rows: 10000, r: 22.6, m: 22.1, d: 18.2 },
+    { ws: "ai-whisper", s: "main", t: "claude", kind: "claude", state: "live", rows: 10000, r: 23.1, m: 22.6, d: 3.4 },
+    { ws: "bizscout", s: "main", t: "claude", kind: "claude", state: "live", rows: 6480, r: 14.8, m: 14.5, d: 6.1 },
+    { ws: "jobsearch", s: "main", t: "node", kind: "shell", state: "live", rows: 3100, r: 7.0, m: 6.9, d: 0.8 },
+    { ws: "ai-14all", s: "main", t: "zsh", kind: "shell", state: "live", rows: 1900, r: 4.2, m: 4.1, d: 4.1 },
+    { ws: "ai-whisper", s: "main", t: "codex", kind: "codex", state: "live", rows: 1240, r: 2.9, m: 2.8, d: 0.2 },
+    { ws: "blackroom", s: "main", t: "codex · alt screen", kind: "codex", state: "live", rows: 48, r: 0.4, m: 0.4, d: 0.0 },
+    { ws: "bizscout", s: "main", t: "zsh", kind: "shell", state: "live", rows: 220, r: 0.5, m: 0.5, d: 0.0 },
+    { ws: "jobsearch", s: "main", t: "zsh", kind: "shell", state: "live", rows: 85, r: 0.2, m: 0.2, d: 0.0 },
+  ];
+  if (scenario === "leak") rows.push({ ws: "jobsearch", s: "scratch", t: "zsh · floating", kind: "shell", state: "orphan", rows: 3600, r: 8.2, m: null, d: 0 });
+  return rows.sort((a, b) => (b.r + (b.m ?? 0)) - (a.r + (a.m ?? 0)));
+};
+
+const FINDS = () => scenario === "leak" ? [
+  { sev: "critical", g: "!", t: "terminal held after its session was removed", d: "jobsearch / scratch (floating zsh) was removed tue 22:14; the renderer still holds its xterm — 3,600 rows, 8.2 MB est. The main-process copy was released.", at: "tue 22:19", ref: "mw_1201T1519_orphan_3f2a", x: NOW - 2.4 * H },
+  { sev: "warning", g: "▲", t: "renderer JS heap rising steadily", d: "+4.1 MB/h after GC for 26 h (fit r² 0.93). Terminal estimates were flat over the same window, so the growth is outside the terminals.", at: "tue 22:40 · open", ref: "mw_1201T1540_heap-trend_9c1e", x: NOW - 2 * H },
+  { sev: "notice", g: "◆", t: "app memory above your usual range", d: "1.61 GB at 4d 10h uptime vs 0.90–1.30 GB typical at the same uptime (p25–p75, last 10 runs).", at: "tue 23:10 · open", ref: "mw_1201T1610_above-typical_41b7", x: NOW - 1.5 * H },
+] : [];
+
+/* ---------- formatters ---------- */
+const DAY = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+function fmtT(ms) { const d = new Date(ms); return DAY[d.getDay()] + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); }
+function fmtMB(v) { return v >= 1000 ? (v / 1000).toFixed(2) + " GB" : Math.round(v) + " MB"; }
+
+/* ---------- render ---------- */
+function renderStats(s) {
+  const now = s.total[N - 1], peak = Math.max(...s.total), lo = s.bandLo[N - 1], hi = s.bandHi[N - 1];
+  const termNow = s.term[N - 1], growth = now - s.total[0], tGrowth = termNow - s.term[0];
+  const finds = FINDS();
+  const above = now > hi;
+  const crit = finds.filter(f => f.sev === "critical").length, warn = finds.filter(f => f.sev === "warning").length, note = finds.filter(f => f.sev === "notice").length;
+  document.getElementById("mem-stats").innerHTML = `
+    <div class="idb-stat"><div class="k">app memory now · measured</div><div class="v">${fmtMB(now)}</div>
+      <div class="s">peak ${fmtMB(peak)} · ${above ? '<span class="warn">above typical</span>' : '<span class="ok">within typical</span>'} ${fmtMB(lo)}–${fmtMB(hi)}</div></div>
+    <div class="idb-stat"><div class="k">terminals · est.</div><div class="v">${fmtMB(termNow)}</div>
+      <div class="s">${TERMS().length} held · ${Math.round(termNow / now * 100)}% of app</div></div>
+    <div class="idb-stat"><div class="k">growth this run</div><div class="v">+${fmtMB(growth)}</div>
+      <div class="s">terminals +${fmtMB(tGrowth)} · not attributed ${growth - tGrowth > 500 ? '<span class="warn">+' + fmtMB(growth - tGrowth) + '</span>' : '+' + fmtMB(growth - tGrowth)}</div></div>
+    <div class="idb-stat"><div class="k">findings</div><div class="v">${finds.length}</div>
+      <div class="s">${finds.length ? [crit ? `<span class="bad">${crit} critical</span>` : "", warn ? `<span class="warn">${warn} warning</span>` : "", note ? `${note} notice` : ""].filter(Boolean).join(" · ") : '<span class="ok">none · leak checks passing</span>'}</div></div>`;
+}
+
+function pathFor(arr, yMax, h, from, to) {
+  const n = to - from;
+  return arr.slice(from, to).map((v, i) => (i ? "L" : "M") + (i / (n - 1) * 1000).toFixed(1) + " " + (h - v / yMax * h).toFixed(1)).join(" ");
+}
+
+let range = "run";
+function rangeIdx() { const k = range === "1h" ? 2 : range === "24h" ? 48 : N; return Math.max(0, N - k - (range === "1h" ? 1 : 0)); }
+
+function renderChart(s) {
+  const svg = document.getElementById("chart"), h = 190, yMax = 2000;
+  const from = rangeIdx(), to = N;
+  let g = "";
+  [500, 1000, 1500, 2000].forEach(v => { const y = h - v / yMax * h; g += `<line class="grid-line" x1="0" x2="1000" y1="${y}" y2="${y}" vector-effect="non-scaling-stroke"/>`; });
+  const n = to - from;
+  let band = "M";
+  for (let i = from; i < to; i++) band += (i > from ? " L" : "") + ((i - from) / (n - 1) * 1000).toFixed(1) + " " + (h - s.bandHi[i] / yMax * h).toFixed(1);
+  for (let i = to - 1; i >= from; i--) band += " L" + ((i - from) / (n - 1) * 1000).toFixed(1) + " " + (h - s.bandLo[i] / yMax * h).toFixed(1);
+  g += `<path class="band" d="${band} Z"/>`;
+  g += `<path class="term" d="${pathFor(s.term, yMax, h, from, to)}" vector-effect="non-scaling-stroke"/>`;
+  g += `<path class="total" d="${pathFor(s.total, yMax, h, from, to)}" vector-effect="non-scaling-stroke"/>`;
+  const t0 = RUN_START + from * STEP, t1 = NOW;
+  FINDS().forEach(f => {
+    if (f.x < t0) return;
+    const x = (f.x - t0) / (t1 - t0) * 1000;
+    g += `<line class="marker ${f.sev === "notice" ? "is-notice" : ""}" x1="${x}" x2="${x}" y1="0" y2="${h}" vector-effect="non-scaling-stroke"/>`;
+  });
+  g += `<line class="xhair" id="xhair" x1="0" x2="0" y1="0" y2="${h}" vector-effect="non-scaling-stroke"/>`;
+  svg.innerHTML = g;
+  // y labels + markers as HTML (SVG is non-uniformly scaled)
+  const wrap = document.getElementById("chart-wrap");
+  wrap.querySelectorAll(".ylab,.mk").forEach(e => e.remove());
+  [500, 1000, 1500].forEach(v => {
+    const el = document.createElement("span"); el.className = "ylab";
+    el.style.cssText = `position:absolute;left:2px;top:${(1 - v / yMax) * 100}%;transform:translateY(-110%);font-size:8px;color:var(--muted-foreground)`;
+    el.textContent = fmtMB(v); wrap.appendChild(el);
+  });
+  FINDS().forEach(f => {
+    if (f.x < t0) return;
+    const el = document.createElement("span"); el.className = "mk";
+    el.style.cssText = `position:absolute;top:-2px;left:${(f.x - t0) / (t1 - t0) * 100}%;transform:translateX(-50%);font-size:9px;font-weight:700;background:var(--card);padding:0 1px;color:${f.sev === "critical" ? "var(--danger)" : f.sev === "warning" ? "var(--warning)" : "var(--info)"}`;
+    el.textContent = f.g; el.title = f.t; wrap.appendChild(el);
+  });
+  // x labels
+  const xl = document.getElementById("xlabels"); xl.innerHTML = "";
+  const ticks = 6;
+  for (let k = 0; k < ticks; k++) {
+    const el = document.createElement("span"); el.className = "idb-label";
+    el.textContent = k === ticks - 1 ? "now" : (k === 0 && range === "run" ? "launch · " : "") + fmtT(t0 + (t1 - t0) * k / (ticks - 1));
+    if (k === ticks - 1) el.classList.add("is-today");
+    xl.appendChild(el);
+  }
+  // hover layer: crosshair + tooltip
+  const tip = document.getElementById("tip");
+  wrap.onmousemove = (e) => {
+    const r = svg.getBoundingClientRect();
+    const fx = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    const i = from + Math.round(fx * (n - 1));
+    const xh = document.getElementById("xhair");
+    xh.setAttribute("x1", fx * 1000); xh.setAttribute("x2", fx * 1000); xh.style.display = "block";
+    tip.style.display = "block";
+    tip.style.left = Math.min(r.width - 170, Math.max(0, fx * r.width + 8)) + "px";
+    tip.innerHTML = `${fmtT(RUN_START + i * STEP)}<br><span class="k">app total</span> ${fmtMB(s.total[i])}<br><span class="k">terminals est.</span> ${fmtMB(s.term[i])}<br><span class="k">typical</span> ${fmtMB(s.bandLo[i])}–${fmtMB(s.bandHi[i])}`;
+  };
+  wrap.onmouseleave = () => { tip.style.display = "none"; const xh = document.getElementById("xhair"); if (xh) xh.style.display = "none"; };
+}
+
+function renderProcs() {
+  const ps = PROCS(), yMax = 700, h = 70;
+  document.getElementById("procs").innerHTML = ps.map((p, idx) => {
+    const fp = [], hp = [];
+    for (let i = 0; i < 60; i++) {
+      const w = Math.min(1, i / 12);
+      fp.push(p.fp * (0.55 + 0.45 * w) + Math.sin(i * 0.5 + idx) * 6 + (p.creep && i > 34 ? (i - 34) * 2.2 : 0) - (p.creep ? 55 : 0));
+      if (p.heap !== null) hp.push(p.heap * (0.6 + 0.4 * w) + Math.sin(i * 0.7 + idx) * 4 + (p.creep && i > 34 ? (i - 34) * 2.4 : 0) - (p.creep ? 60 : 0));
+    }
+    const mk = (arr) => arr.map((v, i) => (i ? "L" : "M") + (i / 59 * 1000).toFixed(1) + " " + (h - v / yMax * h).toFixed(1)).join(" ");
+    const gl = [350, 700].map(v => `<line class="grid-line" x1="0" x2="1000" y1="${h - v / yMax * h}" y2="${h - v / yMax * h}" vector-effect="non-scaling-stroke"/>`).join("");
+    return `<div class="idb-cell">
+      <div class="idb-cell-h"><span class="k">${p.name} · measured</span>${p.heap !== null ? '<span class="idb-legend"><span><span class="sw sw--total"></span>footprint</span><span><span class="sw sw--heap"></span>js heap</span></span>' : '<span class="idb-legend"><span><span class="sw sw--total"></span>footprint</span></span>'}</div>
+      <div class="mem-pv">${fmtMB(p.fp)}</div>
+      <div class="mem-ps">${p.note}</div>
+      <svg class="mem-mini" viewBox="0 0 1000 ${h}" preserveAspectRatio="none" role="img" aria-label="${p.name} memory over this run">${gl}
+        ${p.heap !== null ? `<path class="heap" d="${mk(hp)}" vector-effect="non-scaling-stroke"/>` : ""}
+        <path class="fp" d="${mk(fp)}" vector-effect="non-scaling-stroke"/></svg>
+    </div>`;
+  }).join("");
+}
+
+function renderFinds() {
+  const f = FINDS();
+  document.getElementById("find-count").textContent = f.length ? `${f.length} open` : "";
+  document.getElementById("finds").innerHTML = f.length ? f.map(x => `
+    <div class="mem-find is-${x.sev}">
+      <span class="g" aria-hidden="true">${x.g}</span>
+      <div>
+        <div><span class="t">${x.t}</span><span class="sev">${x.sev}</span></div>
+        <div class="d">${x.d}</div>
+        <div class="ref">${x.at} · <code>${x.ref}</code> <button class="idb-act" onclick="this.textContent='copied'">copy log ref</button></div>
+      </div>
+    </div>`).join("") : `<div class="mem-none"><span class="ok">●</span> no findings this run · heap trend, orphan and count checks passing · last check 00:41</div>`;
+}
+
+function renderTable(ps) {
+  const rows = TERMS();
+  const rTot = rows.reduce((a, r) => a + r.r, 0), mTot = rows.reduce((a, r) => a + (r.m ?? 0), 0);
+  const maxT = Math.max(...rows.map(r => r.r + (r.m ?? 0)));
+  const st = (r) => r.state === "orphan" ? `<span class="tt-state orphan">! orphan</span>` : `<span class="tt-state ${r.state}">● ${r.state}</span>`;
+  let html = `<div class="hd">session · terminal</div><div class="hd">state</div><div class="hd r">rows</div><div class="hd r">renderer</div><div class="hd r">main copy</div><div class="hd r">total</div><div class="hd">share of terminals</div><div class="hd r">Δ run</div>`;
+  rows.forEach(r => {
+    const tot = r.r + (r.m ?? 0);
+    html += `<div class="cell tt-name"><span class="tt-sw tt-sw--${r.kind}"></span>${r.t} <span class="ws">· ${r.ws} / ${r.s}</span></div>
+      <div class="cell">${st(r)}</div>
+      <div class="cell r">${r.rows.toLocaleString("en-US")}</div>
+      <div class="cell r">${r.r.toFixed(1)} MB</div>
+      <div class="cell r">${r.m === null ? "released" : r.m.toFixed(1) + " MB"}</div>
+      <div class="cell r">${tot.toFixed(1)} MB</div>
+      <div class="cell"><div class="tt-bar"><div class="p" style="width:${tot / maxT * 100}%"></div></div></div>
+      <div class="cell r tt-delta ${r.d > 5 ? "up" : ""}">${r.d ? "+" + r.d.toFixed(1) : "—"}</div>`;
+  });
+  const rProc = ps.find(p => p.name === "renderer").fp, mProc = ps.find(p => p.name === "main").fp;
+  html += `<div class="row-other" style="display:contents">
+      <div class="cell">not attributed to terminals</div><div class="cell">measured − est.</div><div class="cell r">—</div>
+      <div class="cell r">${fmtMB(rProc - rTot)}</div><div class="cell r">${fmtMB(mProc - mTot)}</div><div class="cell r">${fmtMB(rProc - rTot + mProc - mTot)}</div><div class="cell"></div><div class="cell r"></div></div>
+    <div class="row-total" style="display:contents">
+      <div class="cell">all terminals</div><div class="cell"></div><div class="cell r">${rows.reduce((a, r) => a + r.rows, 0).toLocaleString("en-US")}</div>
+      <div class="cell r">${rTot.toFixed(1)} MB</div><div class="cell r">${mTot.toFixed(1)} MB</div><div class="cell r">${(rTot + mTot).toFixed(1)} MB</div><div class="cell"></div><div class="cell r"></div></div>`;
+  document.getElementById("tt").innerHTML = html;
+}
+
+function renderRuns() {
+  const runs = [
+    ["this run · fri 27 nov 14:02", "4d 10h", "1.61 GB", scenario === "leak" ? '<span class="w">3</span>' : "0", true],
+    ["thu 26 nov 09:15", "1d 4h", "1.21 GB", "0"],
+    ["tue 24 nov 08:40", "2d 0h", "1.34 GB", "1"],
+    ["sun 22 nov 19:02", "1d 13h", "1.12 GB", "0"],
+    ["fri 20 nov 10:30", "2d 8h", "1.29 GB", "0"],
+  ];
+  document.getElementById("runlist").innerHTML =
+    `<button class="hd" tabindex="-1"><span>launched</span><span>length</span><span>peak</span><span>findings</span></button>` +
+    runs.map(r => `<button role="option" class="${r[4] ? "on" : ""}"><span>${r[0]}</span><span>${r[1]}</span><span>${r[2]}</span><span>${r[3]}</span></button>`).join("");
+}
+
+function renderChip() {
+  const chip = document.getElementById("ins-chip"), tip = document.getElementById("chip-tip");
+  if (scenario === "leak") {
+    chip.dataset.mem = "critical";
+    chip.setAttribute("aria-label", "Insights dashboard — memory: 1 critical, 1 warning, 1 notice");
+    tip.innerHTML = `memory · <span class="c">1 critical</span> · <span class="w">1 warning</span> · 1 notice — open insights`;
+  } else {
+    chip.dataset.mem = "none";
+    chip.setAttribute("aria-label", "Insights dashboard");
+    tip.innerHTML = "";
+  }
+}
+
+function renderFoot() {
+  document.getElementById("foot-l").innerHTML = `● sampling every 30 s · 30-min averages after 24 h · findings → logs/memory-warnings.jsonl`;
+}
+
+function renderAll() {
+  const s = buildSeries();
+  renderStats(s); renderChart(s); renderProcs(); renderFinds(); renderTable(PROCS()); renderRuns(); renderChip(); renderFoot();
+}
+
+/* ---------- controls wiring ---------- */
+function seg(id, cb) {
+  document.getElementById(id).addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-v]"); if (!b) return;
+    document.querySelectorAll(`#${id} button`).forEach(x => x.classList.toggle("on", x === b));
+    cb(b.dataset.v);
+  });
+}
+seg("ctl-theme", v => { document.documentElement.dataset.theme = v; });
+seg("ctl-scn", v => { scenario = v; renderAll(); });
+seg("ctl-state", v => {
+  const sh = document.getElementById("shell");
+  sh.classList.remove("state-loading", "state-empty", "state-error", "state-off");
+  if (v !== "live") sh.classList.add("state-" + v);
+});
+seg("view-seg", v => {
+  const sh = document.getElementById("shell");
+  sh.classList.toggle("view-mem", v === "mem");
+  document.getElementById("title-sub").textContent = v === "mem" ? "memory" : v === "ws" ? "by workspace" : "overview";
+});
+seg("range-seg", v => { range = v; renderChart(buildSeries()); });
+document.getElementById("run-btn").addEventListener("click", () => document.getElementById("mem-run").classList.toggle("open"));
+document.getElementById("ins-chip").addEventListener("click", () => {
+  document.querySelector('#view-seg button[data-v="mem"]').click();
+});
+renderAll();
+</script>
+</body>
+</html>
