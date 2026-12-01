@@ -1,6 +1,6 @@
 # Terminal remount fidelity — keep each session's xterm alive across remounts
 
-**Date:** 2026-12-01 · **Status:** design, pre-implementation · **Revision:** 3 (spec-refining round 1: F1–F6; round 2: R2-1–R2-3)
+**Date:** 2026-12-01 · **Status:** implemented · **Revision:** 3 (spec-refining round 1: F1–F6; round 2: R2-1–R2-3)
 **Replaces:** the renderer replay buffer (`src/features/terminals/logic/replay-buffer.ts`, commit `1d836f31`)
 **Related:** memory `mem-2026-12-01-terminal-not-scrollable-after-remount-c146f7`; approved R2 design
 `docs/superpowers/specs/2026-07-20-xbp-resize-on-watch-14all-design.md` §5
@@ -220,6 +220,10 @@ Nothing is saved on park or hide, and nothing is written back on attach or show.
 attach is the ResizeObserver path's `fitPreservingScroll` (§3.3 step 4), so a remount behaves like a
 mounted pane whose container changed size.
 
+Implementation detail (xterm 5.3.0): `measured` first clears a stale `_ignoreNextScrollEvent`
+(`clearStaleScrollIgnore`) before the fit. `syncViewportFromBuffer` then calls `viewport.reset()` so the
+DOM follows the buffer. Both rely on private xterm 5.3.0 members and are pinned to that version.
+
 **The DOM must follow the buffer, never the reverse.** Hiding or reparenting resets the viewport
 element's `scrollTop` to 0. xterm 5.3 ignores scroll events while the element has no `offsetParent`
 (`Viewport.ts:185–187`), so the buffer is not corrupted while parked. After the element becomes visible
@@ -280,8 +284,9 @@ The protocol has three parts:
    *immediately before* this event. A same-watch geometry update or re-assert has `true → true`; a new
    watch has `false → true`; an end has `true → false`; a duplicate end has `false → false`. The main
    process knows this at emit time: `PtySubscriptionRegistry` already tracks the last-delivered
-   ownership (`lastEmitted`, `pty-subscription-registry.ts:114–121`). That field is currently a single
-   record, so task 2 keys it per session. `toWatchStatePayload`
+   ownership (`lastEmitted`, `pty-subscription-registry.ts:114–121`). The global `lastEmitted` dedupe is
+   unchanged. A separate per-session `deliveredOwned` map in `PtySubscriptionRegistry.notifyWatchState`
+   supplies `wasPhoneOwned`. `toWatchStatePayload`
    (`electron/main/ipc.ts:280–289`) forwards it. This is an app-internal renderer contract, not the XBP
    protocol.
 3. **An ordered queue resolves the initial state.** When an entry is created and its session has **no**
@@ -316,7 +321,9 @@ in practice means after a renderer reload (D4).
   already kept their output (spec §5.4).
 - **Release:** `registry.release(id)` is called from `removeSession`
   (`src/features/terminals/hooks/use-terminal-session.ts:128`). Every removal path already goes through
-  it: process removal, worktree removal, floating-shell dismissal (`use-floating-shell-actions.ts:116`,
+  it: process removal, worktree removal, workspace removal
+  (`src/app/hooks/use-workspace-removal.ts`, which now calls `removeSession` for every process of the
+  removed workspace), floating-shell dismissal (`use-floating-shell-actions.ts:116`,
   `:190`) and orphan teardown. One call site therefore replaces the five `clearReplayOutput` calls.
 
 ### 3.7 Code removed
@@ -352,7 +359,8 @@ in practice means after a renderer reload (D4).
   session. Measured (task 2, jsdom + Node, `--expose-gc`, 10 registry entries at 200×24 with 10 000
   rows of scrollback, each filled with 10 024 full lines): about **29 MB per entry**, 290 MB for all 10.
   Of that, 5.6 MB per entry is JS heap (`heapUsed`) and 23.5 MB is the typed-array cell storage
-  (`arrayBuffers`, off-heap), matching the 12 B/cell estimate. Mitigation, if it is ever needed, is a separate decision. This design does not cap scrollback (D3).
+  (`arrayBuffers`, off-heap), matching the 12 B/cell estimate. Mitigation, if it is ever needed, is a
+  separate decision. This design does not cap scrollback (D3).
 - **Reparenting under the DOM renderer.** In round-2 review, a real Chromium run with xterm 5.3 and
   FitAddon 0.11 kept the same element across reparenting, preserved DECSC state and raised no page
   errors. jsdom cannot verify layout or measurement. All geometry and scroll assertions are therefore
