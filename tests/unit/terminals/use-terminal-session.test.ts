@@ -19,6 +19,16 @@ vi.mock("../../../src/lib/desktop-client", () => ({
 	},
 }));
 
+vi.mock("../../../src/features/terminals/logic/terminal-registry", () => ({
+	terminalRegistry: {
+		start: vi.fn(),
+		write: vi.fn(),
+		release: vi.fn(),
+		has: vi.fn(() => false),
+	},
+}));
+
+import { terminalRegistry } from "../../../src/features/terminals/logic/terminal-registry";
 import { useTerminalSession } from "../../../src/features/terminals/hooks/use-terminal-session";
 import type { TerminalSession } from "../../../shared/models/terminal-session";
 
@@ -99,5 +109,33 @@ describe("useTerminalSession.adoptSession", () => {
 		});
 
 		expect(result.current.sessions).toHaveLength(1);
+	});
+});
+
+describe("useTerminalSession registry wiring", () => {
+	it("start() is called before terminals.onOutput is subscribed", async () => {
+		const { terminals } = await import("../../../src/lib/desktop-client");
+		vi.mocked(terminalRegistry.start).mockClear();
+		vi.mocked(terminals.onOutput).mockClear();
+
+		renderHook(() => useTerminalSession());
+
+		const startOrder = vi.mocked(terminalRegistry.start).mock
+			.invocationCallOrder[0];
+		const outputOrder = vi.mocked(terminals.onOutput).mock
+			.invocationCallOrder[0];
+		expect(startOrder).toBeDefined();
+		expect(startOrder).toBeLessThan(outputOrder);
+	});
+
+	it("removeSession releases the registry entry", () => {
+		vi.mocked(terminalRegistry.release).mockClear();
+		const { result } = renderHook(() => useTerminalSession());
+
+		act(() => {
+			result.current.removeSession("term-gone");
+		});
+
+		expect(terminalRegistry.release).toHaveBeenCalledWith("term-gone");
 	});
 });

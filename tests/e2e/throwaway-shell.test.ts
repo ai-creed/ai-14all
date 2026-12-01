@@ -327,9 +327,8 @@ test.describe.serial("Throwaway shell", () => {
 		await page.getByTestId("floating-shell-close").click();
 		await expect(popover()).toHaveCount(0, { timeout: 10_000 });
 		await expect(allPills()).toHaveCount(0, { timeout: 10_000 });
-		// NOTE: the buffer-free guarantee (clearReplayOutput) is asserted at unit
-		// level in Task 7's handleCloseFloatingShell tests; the e2e cannot observe
-		// the in-memory replay map, so this UI check alone is not a full guard.
+		// NOTE: the registry release on dismissal is asserted at unit level in
+		// the handleCloseFloatingShell tests (removeSession releases).
 	});
 
 	test("pin moves the shell into the grid, reusing the PTY", async () => {

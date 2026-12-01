@@ -19,11 +19,17 @@ vi.mock("../../../src/lib/desktop-client", () => ({
 	},
 }));
 
+vi.mock("../../../src/features/terminals/logic/terminal-registry", () => ({
+	terminalRegistry: {
+		start: vi.fn(),
+		write: vi.fn(),
+		release: vi.fn(),
+		has: vi.fn(() => false),
+	},
+}));
+
 import { useTerminalRuntime } from "../../../src/app/hooks/use-terminal-runtime";
-import {
-	getReplayOutput,
-	clearReplayOutput,
-} from "../../../src/features/terminals/logic/replay-buffer";
+import { terminalRegistry } from "../../../src/features/terminals/logic/terminal-registry";
 
 const TERM_ID = "term-runtime-replay";
 
@@ -119,50 +125,60 @@ function recordedOutputAction(
 		) as { attentionState: string; agentReason: unknown } | undefined;
 }
 
-describe("useTerminalRuntime replay buffering", () => {
+describe("useTerminalRuntime registry feed", () => {
 	beforeEach(() => {
-		clearReplayOutput(TERM_ID);
+		vi.clearAllMocks();
 	});
 
-	// Regression: a PTY chunk ending in a newline empties the output-preview
-	// buffer (consumeOutputPreview returns nextBuffer ""). The onOutput handler
-	// must NOT clear the replay buffer on that path — doing so erased
-	// already-shown output before a remounted pane could replay it, leaving the
-	// terminal blank after an in-workspace session switch for a common
-	// line-terminated chunk.
-	it("retains replay output for a line-terminated chunk", async () => {
+	it("output for a known process is written to the registry", async () => {
 		const { onOutput } = await captureHandlers();
 
 		act(() => {
 			onOutput({ sessionId: TERM_ID, data: "MARKER_LINE\n" });
 		});
 
-		expect(getReplayOutput(TERM_ID)).toBe("MARKER_LINE\n");
+		expect(terminalRegistry.write).toHaveBeenCalledWith(
+			TERM_ID,
+			"MARKER_LINE\n",
+		);
 	});
 
-	it("accumulates replay output across multiple chunks", async () => {
+	it("output for an unknown session is not written", async () => {
 		const { onOutput } = await captureHandlers();
 
 		act(() => {
-			onOutput({ sessionId: TERM_ID, data: "first line\n" });
-			onOutput({ sessionId: TERM_ID, data: "prompt$ " });
+			onOutput({ sessionId: "unknown-session", data: "x" });
 		});
 
-		expect(getReplayOutput(TERM_ID)).toBe("first line\nprompt$ ");
+		expect(terminalRegistry.write).not.toHaveBeenCalled();
 	});
 
-	it("clears the replay buffer when the session exits", async () => {
+	it("exit of a slotted process does not release", async () => {
 		const { onOutput, onExit } = await captureHandlers();
 
 		act(() => {
 			onOutput({ sessionId: TERM_ID, data: "output\n" });
-		});
-		expect(getReplayOutput(TERM_ID)).toBe("output\n");
-
-		act(() => {
 			onExit({ sessionId: TERM_ID, exitCode: 0 });
 		});
-		expect(getReplayOutput(TERM_ID)).toBe("");
+
+		expect(terminalRegistry.release).not.toHaveBeenCalled();
+	});
+
+	it("error of a slotted process does not release", async () => {
+		const { terminals } = await import("../../../src/lib/desktop-client");
+		let onError: ((e: { sessionId: string }) => void) | undefined;
+		vi.mocked(terminals.onError).mockImplementation((cb) => {
+			onError = cb as typeof onError;
+			return vi.fn();
+		});
+		await captureHandlers();
+
+		act(() => {
+			onError?.({ sessionId: TERM_ID });
+		});
+
+		expect(onError).toBeDefined();
+		expect(terminalRegistry.release).not.toHaveBeenCalled();
 	});
 });
 

@@ -2,19 +2,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 import { useFloatingShellActions } from "../../../src/app/hooks/use-floating-shell-actions";
 import { createWorkspaceState } from "../../../src/features/workspace/logic/workspace-state";
-import { clearReplayOutput } from "../../../src/features/terminals/logic/replay-buffer";
 import { notifyToast } from "../../../src/features/ui/toast/ToastProvider";
 import type { Worktree } from "../../../shared/models/worktree";
 import type { ProcessSession } from "../../../shared/models/process-session";
 import type { TerminalSession } from "../../../shared/models/terminal-session";
 import { DEFAULT_PERSISTED_SETTINGS } from "../../../shared/models/persisted-settings";
-
-// Mock the replay buffer so we can assert the dismissal-time free precisely.
-vi.mock("../../../src/features/terminals/logic/replay-buffer", () => ({
-	clearReplayOutput: vi.fn(),
-	recordReplayOutput: vi.fn(),
-	getReplayOutput: vi.fn(() => ""),
-}));
 
 // Mock the toast module so we can assert the cap hint precisely.
 vi.mock("../../../src/features/ui/toast/ToastProvider", () => ({
@@ -229,7 +221,6 @@ describe("useFloatingShellActions.handleAddFloatingShell", () => {
 		);
 		// The reducer accepted (dispatch mock pushed the id) → no teardown.
 		expect(stopSession).not.toHaveBeenCalled();
-		expect(clearReplayOutput).not.toHaveBeenCalled();
 	});
 
 	it("does NOT spawn when already at the cap (no orphan PTY)", async () => {
@@ -298,14 +289,13 @@ describe("useFloatingShellActions.handleAddFloatingShell", () => {
 		// ...but the verify saw the process absent → tear the orphan PTY down.
 		expect(stopSession).toHaveBeenCalledWith("t-new");
 		expect(removeSession).toHaveBeenCalledWith("t-new");
-		expect(clearReplayOutput).toHaveBeenCalledWith("t-new");
 	});
 });
 
 describe("useFloatingShellActions.handleCloseFloatingShell", () => {
 	beforeEach(() => vi.clearAllMocks());
 
-	it("stops, removes, FREES THE REPLAY BUFFER, then dispatches closeFloatingShell", async () => {
+	it("closing a floating shell releases via removeSession, then dispatches closeFloatingShell", async () => {
 		const { options, dispatch, stopSession, removeSession } =
 			makeCloseOptions("running");
 		const { result } = renderHook(() => useFloatingShellActions(options));
@@ -314,8 +304,6 @@ describe("useFloatingShellActions.handleCloseFloatingShell", () => {
 		});
 		expect(stopSession).toHaveBeenCalledWith("t-x");
 		expect(removeSession).toHaveBeenCalledWith("t-x");
-		// The exact guard the spec requires (§5.3): dismissal frees the buffer.
-		expect(clearReplayOutput).toHaveBeenCalledWith("t-x");
 		expect(dispatch).toHaveBeenCalledWith(
 			expect.objectContaining({
 				type: "session/closeFloatingShell",
@@ -325,9 +313,9 @@ describe("useFloatingShellActions.handleCloseFloatingShell", () => {
 		);
 	});
 
-	it("still frees the replay buffer when the shell already EXITED (no re-stop)", async () => {
-		// This is the spec's exit-then-dismiss path: the retained-past-exit buffer
-		// must be freed on dismissal even though the PTY is already gone.
+	it("still removes the session when the shell already EXITED (no re-stop)", async () => {
+		// Exit-then-dismiss path: removeSession (which releases the registry
+		// entry) must still run even though the PTY is already gone.
 		const { options, stopSession, removeSession } = makeCloseOptions("exited");
 		const { result } = renderHook(() => useFloatingShellActions(options));
 		await act(async () => {
@@ -335,7 +323,6 @@ describe("useFloatingShellActions.handleCloseFloatingShell", () => {
 		});
 		expect(stopSession).not.toHaveBeenCalled(); // already exited
 		expect(removeSession).toHaveBeenCalledWith("t-x");
-		expect(clearReplayOutput).toHaveBeenCalledWith("t-x");
 	});
 });
 

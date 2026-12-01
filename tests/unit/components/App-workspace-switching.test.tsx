@@ -48,6 +48,8 @@ vi.mock("../../../src/lib/desktop-client", () => ({
 		stop: vi.fn(),
 		sendInput: vi.fn(),
 		resize: vi.fn(),
+		onWatchState: vi.fn(() => () => {}),
+		getWatchState: vi.fn(() => Promise.resolve(null)),
 		onOutput: vi.fn(() => () => {}),
 		onExit: vi.fn(() => () => {}),
 		onState: vi.fn(() => () => {}),
