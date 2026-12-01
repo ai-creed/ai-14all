@@ -32,6 +32,9 @@ type InsightsIpcHost = Pick<
 	| "queryAppTime"
 	| "queryAppTimeSeries"
 	| "coverageAnchors"
+	| "memoryQuery"
+	| "memoryAck"
+	| "getMemoryStatus"
 >;
 
 // Minimal ipcMain double: records handle() registrations and lets tests invoke

@@ -54,6 +54,25 @@ function normalizeRange(range: unknown): { fromMs: number; toMs: number } {
 	return { fromMs: num(r.fromMs), toMs: num(r.toMs) };
 }
 
+const MEMORY_RUN_ID_MAX = 64;
+const MEMORY_HOURS_MAX = 48;
+const MEMORY_RANGES = new Set(["1h", "24h", "run"]);
+// Mirrors rule-engine findingId(): mw_<MMDD>T<HHMM>_<rule>_<4 hex>.
+const MEMORY_FINDING_ID = /^mw_\d{4}T\d{4}_[a-z-]+_[0-9a-f]{4}$/;
+const BAD_REQUEST = { ok: false, reason: "bad-request" } as const;
+
+function isRunId(v: unknown): v is string {
+	return typeof v === "string" && v.length > 0 && v.length <= MEMORY_RUN_ID_MAX;
+}
+
+function isHours(v: unknown): v is number[] {
+	return (
+		Array.isArray(v) &&
+		v.length <= MEMORY_HOURS_MAX &&
+		v.every((h) => Number.isInteger(h) && h >= 0)
+	);
+}
+
 export type MemoryReportSenderKind = "main-window" | "insights-window";
 
 // Memory report wiring. `classifySender` maps an IPC sender's webContents id to
@@ -79,6 +98,9 @@ export function registerInsightsIpc(
 		| "queryAppTime"
 		| "queryAppTimeSeries"
 		| "coverageAnchors"
+		| "memoryQuery"
+		| "memoryAck"
+		| "getMemoryStatus"
 	>,
 	setInsightsEnabled: (enabled: boolean) => void | Promise<void>,
 	testSeam?: { seam: InsightsTestSeam; env: { AI14ALL_E2E?: string } },
@@ -131,6 +153,41 @@ export function registerInsightsIpc(
 	ipcMain.handle("insights:reattach", () => {
 		closeInsightsWindow?.(true);
 	});
+
+	// Memory reads and ack need only the host (capture-off reads are served by
+	// the read-only worker), so they register regardless of `memory`.
+	ipcMain.handle("insights:memoryRuns", () =>
+		host.memoryQuery({ name: "memoryRuns" }),
+	);
+	ipcMain.handle(
+		"insights:memorySeries",
+		async (_event, runId: unknown, range: unknown) =>
+			isRunId(runId) && typeof range === "string" && MEMORY_RANGES.has(range)
+				? host.memoryQuery({
+						name: "memorySeries",
+						runId,
+						range: range as "1h" | "24h" | "run",
+					})
+				: BAD_REQUEST,
+	);
+	ipcMain.handle("insights:memoryFindings", async (_event, runId: unknown) =>
+		isRunId(runId)
+			? host.memoryQuery({ name: "memoryFindings", runId })
+			: BAD_REQUEST,
+	);
+	ipcMain.handle(
+		"insights:memoryTypical",
+		async (_event, runId: unknown, hours: unknown) =>
+			isRunId(runId) && isHours(hours)
+				? host.memoryQuery({ name: "memoryTypical", runId, hours })
+				: BAD_REQUEST,
+	);
+	ipcMain.handle("insights:memoryAck", async (_event, findingId: unknown) =>
+		typeof findingId === "string" && MEMORY_FINDING_ID.test(findingId)
+			? host.memoryAck(findingId)
+			: { ok: false },
+	);
+	ipcMain.handle("insights:memoryStatus", () => host.getMemoryStatus());
 
 	if (memory) {
 		// Fire-and-forget report: every rejection path is a silent drop. Order

@@ -462,6 +462,89 @@ export type InsightsReadResult<T> =
 	| { ok: true; data: T }
 	| { ok: false; reason: InsightsReadReason };
 
+// Memory insights read-model, mirrored from services/insights/memory/
+// (memory-queries.ts: MemoryRunSummary/MemoryPoint/MemoryTerminalRow;
+// rule-engine.ts: Finding/MemoryStatus; insights-host.ts: MemoryStatusSnapshot).
+// Keep field-for-field in sync; tests/unit/insights/insights-ipc-memory.test.ts
+// asserts type equality so drift fails typecheck.
+export type InsightsMemorySeriesKey =
+	| "main"
+	| "renderer"
+	| "insightsWindow"
+	| "gpu"
+	| "helpers"
+	| "mainHeap"
+	| "rendererHeap";
+
+export interface InsightsMemoryRun {
+	appRunId: string;
+	launchedAt: number;
+	endedAt: number | null;
+	end: "quit" | "crashed" | "open";
+	awakeMs: number;
+	peakTotal: number;
+	findings: { critical: number; warning: number; notice: number };
+}
+
+export interface InsightsMemoryPoint {
+	ts: number;
+	total: number;
+	totalMin?: number;
+	totalMax?: number;
+	terminalsEst: number;
+	notAttributed: number;
+	series: Record<
+		InsightsMemorySeriesKey,
+		{ bytes: number; label: "measured" | "approximate" } | null
+	>;
+	rendererStale: boolean;
+	aggregated: boolean;
+}
+
+export interface InsightsMemoryTerminalRow {
+	sessionId: string;
+	side: "renderer" | "main";
+	processSessionId: string | null;
+	workspaceId: string | null;
+	worktreeId: string | null;
+	provider: string | null;
+	state: "live" | "exited" | "orphan";
+	rows: number;
+	estLast: number;
+	deltaRun: number;
+}
+
+export interface InsightsMemoryFinding {
+	findingId: string;
+	appRunId: string;
+	rule:
+		| "orphan-terminal"
+		| "count-mismatch"
+		| "heap-trend"
+		| "unattributed-growth"
+		| "above-typical"
+		| "absolute-ceiling";
+	process: "main" | "renderer" | null;
+	subject: string | null;
+	severity: "critical" | "warning" | "notice";
+	state: "open" | "resolved";
+	firstSeen: number;
+	lastSeen: number;
+	acknowledgedAt: number | null;
+	evidence: Record<string, unknown>;
+}
+
+export interface InsightsMemoryStatus {
+	level: "critical" | "warning" | null;
+	unacked: { critical: number; warning: number };
+	open: { critical: number; warning: number; notice: number };
+}
+
+export interface InsightsMemoryStatusSnapshot {
+	captureOn: boolean;
+	status: InsightsMemoryStatus | null;
+}
+
 export interface UpdateInfo {
 	version: string;
 	url: string;
@@ -718,6 +801,35 @@ export type Ai14AllDesktopApi = {
 		reportRendererMemory(report: RendererMemoryReport): Promise<void>;
 		openMemory(): Promise<{ target: "overlay" | "window" }>;
 		onShowView(listener: (view: "memory") => void): () => void;
+		// Memory insights reads (`insights:memory*`). Inputs are validated in main;
+		// a bad runId/range/hours resolves { ok: false, reason: "bad-request" }.
+		memory: {
+			runs(): Promise<InsightsReadResult<InsightsMemoryRun[]>>;
+			series(
+				runId: string,
+				range: "1h" | "24h" | "run",
+			): Promise<
+				InsightsReadResult<{
+					points: InsightsMemoryPoint[];
+					terminals: InsightsMemoryTerminalRow[];
+					baselineBytes: number;
+				}>
+			>;
+			findings(
+				runId: string,
+			): Promise<InsightsReadResult<InsightsMemoryFinding[]>>;
+			typical(
+				runId: string,
+				hours: number[],
+			): Promise<
+				InsightsReadResult<
+					Array<{ hour: number; p25: number; p75: number; runs: number } | null>
+				>
+			>;
+			ack(findingId: string): Promise<{ ok: boolean }>;
+			getStatus(): Promise<InsightsMemoryStatusSnapshot>;
+			onStatus(listener: (s: InsightsMemoryStatusSnapshot) => void): () => void;
+		};
 	};
 	reviewComments: {
 		list(worktreeId: string): Promise<{ comments: ReviewComment[] }>;
