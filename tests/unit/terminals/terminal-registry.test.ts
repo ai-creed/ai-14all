@@ -18,13 +18,16 @@ import {
 	type MockInstance,
 } from "vitest";
 import {
+	createDefaultTerminal,
 	createTerminalRegistry,
 	HARD_CAP_BYTES,
+	TERMINAL_FONT_FAMILY,
 	PARKING_HOST_ATTR,
 	type AttachHandle,
 	type TerminalRegistry,
 	type TerminalRegistryDeps,
 } from "../../../src/features/terminals/logic/terminal-registry";
+import { TERMINAL_SCROLLBACK_ROWS } from "../../../shared/constants/terminal-geometry";
 import { MEASURE_FRAME_BUDGET } from "../../../src/features/terminals/logic/when-measured";
 import { makeManualFrames, type ManualFrames } from "./helpers/manual-frames";
 import type { TerminalWatchStateEvent } from "../../../shared/contracts/events";
@@ -1152,5 +1155,19 @@ describe("terminal registry: watch", () => {
 		await Promise.resolve();
 		await w.registry.flush(ID);
 		expect(allText(w.terms[0]!)).toContain("X");
+	});
+});
+
+describe("default terminal factory", () => {
+	it("constructs xterm with the shared scrollback, font and accessibility options", () => {
+		const { term } = createDefaultTerminal();
+		try {
+			expect(term.options.scrollback).toBe(TERMINAL_SCROLLBACK_ROWS);
+			expect(term.options.fontFamily).toBe(TERMINAL_FONT_FAMILY);
+			expect(term.options.cursorBlink).toBe(true);
+			expect(term.options.screenReaderMode).toBe(true);
+		} finally {
+			term.dispose();
+		}
 	});
 });

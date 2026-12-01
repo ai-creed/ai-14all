@@ -549,7 +549,10 @@ function contentBoxSize(el: HTMLElement): { width: number; height: number } {
 	};
 }
 
-function createDefaultTerminal(): { term: Terminal; fitAddon: FitAddon } {
+export function createDefaultTerminal(): {
+	term: Terminal;
+	fitAddon: FitAddon;
+} {
 	const term = new Terminal({
 		cursorBlink: true,
 		scrollback: TERMINAL_SCROLLBACK_ROWS,
