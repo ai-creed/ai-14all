@@ -22,6 +22,7 @@ import { RhythmChart } from "./widgets/RhythmChart.js";
 import { RunsChart } from "./widgets/RunsChart.js";
 import { TokenBurnChart } from "./widgets/TokenBurnChart.js";
 import { WorkspaceTable } from "./widgets/WorkspaceTable.js";
+import { MemoryView } from "./memory/components/MemoryView.js";
 
 const RANGES: RangeKey[] = ["today", "7d", "30d", "all"];
 const EMPTY_DOMAIN = { mode: "day" as const, edges: [] as number[] };
@@ -35,7 +36,7 @@ export function InsightsDashboard({
 	host,
 	workspaces,
 	initialView,
-	processLabels: _processLabels = {},
+	processLabels = {},
 	onClose,
 	onDetach,
 	onReattach,
@@ -44,7 +45,7 @@ export function InsightsDashboard({
 	host: "overlay" | "window";
 	workspaces: WorkspaceIndex;
 	initialView?: "memory";
-	/** Live process-session labels for the memory view (wired in Task 40). */
+	/** Live process-session labels for the memory view's terminals table. */
 	processLabels?: Record<string, string>;
 	onClose: () => void;
 	onDetach: () => void;
@@ -56,7 +57,10 @@ export function InsightsDashboard({
 	const isMemory = data.view === "memory";
 	const showStats =
 		!isMemory && (data.status === "loading" || data.status === "live");
-	const stateSuffix = data.status !== "live" ? ` state-${data.status}` : "";
+	// The memory view owns its own states; the overview status must not hide
+	// its blocks through the `.idb-shell.state-*` selectors.
+	const stateSuffix =
+		!isMemory && data.status !== "live" ? ` state-${data.status}` : "";
 
 	return (
 		<div
@@ -190,9 +194,7 @@ export function InsightsDashboard({
 				)}
 
 				{isMemory && (
-					<div className="idb-body">
-						<div data-testid="memory-view" />
-					</div>
+					<MemoryView processLabels={processLabels} workspaces={workspaces} />
 				)}
 
 				{!isMemory && data.status === "loading" && (
