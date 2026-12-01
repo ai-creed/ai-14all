@@ -34,6 +34,22 @@ export function registerAppLifecycle({
 	});
 }
 
+type WillQuitSource = {
+	on(event: "will-quit", listener: () => void): unknown;
+};
+
+// A memory run ends only when the process ends (memory-insights spec §11a.5),
+// and the run-end is irreversible. `before-quit` is too early: the close gate
+// can still prevent the window close (unsaved editor buffers), which cancels
+// the quit and leaves the process running. `will-quit` fires only after every
+// window has closed, and a run-end posted there still reaches the worker.
+export function registerMemoryRunEnd(
+	app: WillQuitSource,
+	runEnd: () => void,
+): void {
+	app.on("will-quit", runEnd);
+}
+
 type RegisterHideOnCloseOptions = {
 	// Intercept the window's `close`; call preventDefault to keep it alive.
 	onClose: (listener: (event: { preventDefault(): void }) => void) => void;

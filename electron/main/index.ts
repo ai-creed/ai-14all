@@ -19,6 +19,7 @@ import {
 	createUpdateQuitGuard,
 	registerAppLifecycle,
 	registerHideOnClose,
+	registerMemoryRunEnd,
 } from "./lifecycle.js";
 import { buildApplicationMenu } from "./menu.js";
 import { WorkspacePersistenceService } from "../../services/workspace/workspace-persistence-service.js";
@@ -1022,7 +1023,7 @@ app.whenReady().then(async () => {
 	insightsHost.setCollector(
 		compositeCollector(appFocusCollector, memorySamplerRef),
 	);
-	app.on("before-quit", () => memorySamplerRef.runEnd());
+	registerMemoryRunEnd(app, () => memorySamplerRef.runEnd());
 	// Gate the worker from persisted settings at startup (master kill): starts only
 	// when global telemetry AND the insights sub-toggle are enabled.
 	applyInsightsConsent(insightsHost, settingsService.readStateSync().settings);

@@ -1,10 +1,21 @@
-import { describe, expect, it, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	type CloseGateWindow,
+	createCloseGate,
+} from "../../../electron/main/close-gate.js";
 import {
 	createQuitState,
 	createUpdateQuitGuard,
 	registerAppLifecycle,
 	registerHideOnClose,
+	registerMemoryRunEnd,
 } from "../../../electron/main/lifecycle.js";
+import {
+	MemorySampler,
+	type MemorySamplerDeps,
+} from "../../../electron/main/services/memory-sampler.js";
+import type { OutboxEvent } from "../../../services/insights/outbox.js";
 
 describe("registerAppLifecycle", () => {
 	it("disposes terminals when the main window closes", () => {
@@ -254,5 +265,132 @@ describe("createUpdateQuitGuard", () => {
 		});
 		guard.resumeUpdateQuit();
 		expect(quittingWhenClosed).toBe(true);
+	});
+});
+
+// Models Electron's quit sequence (checked against the bundled Electron):
+// app.quit() emits before-quit, then closes every window; a window whose
+// `close` is prevented cancels the quit, and destroying it later emits
+// window-all-closed, not will-quit. Only a quit whose window closes go
+// through reaches will-quit.
+function makeQuitHarness() {
+	const app = new EventEmitter();
+	let quitInProgress = false;
+	let closeListener: ((event: { preventDefault(): void }) => void) | null =
+		null;
+	let destroyed = false;
+	const window: CloseGateWindow = {
+		on(_event, listener) {
+			closeListener = listener;
+			return window;
+		},
+		webContents: { send: vi.fn() },
+		destroy() {
+			destroyed = true;
+			app.emit(quitInProgress ? "will-quit" : "window-all-closed");
+		},
+	};
+	const quitState = createQuitState({
+		onBeforeQuit: (l) => app.on("before-quit", l),
+		onBeforeQuitForUpdate: () => {},
+	});
+	const closeGate = createCloseGate();
+	closeGate.attach(window, { isQuitting: quitState.isQuitting });
+	return {
+		app,
+		closeGate,
+		isDestroyed: () => destroyed,
+		quit() {
+			quitInProgress = true;
+			app.emit("before-quit");
+			let prevented = false;
+			closeListener?.({
+				preventDefault: () => {
+					prevented = true;
+				},
+			});
+			if (prevented) quitInProgress = false;
+			else window.destroy();
+		},
+	};
+}
+
+function makeSampler() {
+	const events: OutboxEvent[] = [];
+	const sampler = new MemorySampler({
+		appRunId: "run1",
+		produce: (event) => events.push(event),
+		getAppMetrics: () => [],
+		readMainPrivateBytes: async () => 1,
+		getMainHeap: () => ({
+			heapUsed: 1,
+			heapTotal: 1,
+			external: 1,
+			arrayBuffers: 1,
+		}),
+		mirrorSources: () => ({
+			service: [],
+			catalog: [],
+			liveSessionIds: new Set<string>(),
+		}),
+		insightsWindowOpen: () => false,
+		powerMonitor:
+			new EventEmitter() as unknown as MemorySamplerDeps["powerMonitor"],
+		onMonitor: vi.fn(),
+	});
+	const kinds = (kind: string) =>
+		events.filter((e) => e.observation.kind === kind).length;
+	return { sampler, kinds };
+}
+
+const DIRTY = {
+	workspaceId: "w",
+	worktreeId: "t",
+	relativePath: "a.ts",
+	dirty: true,
+};
+
+describe("registerMemoryRunEnd", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it("keeps the run open when the close gate cancels the quit", async () => {
+		const harness = makeQuitHarness();
+		const { sampler, kinds } = makeSampler();
+		registerMemoryRunEnd(harness.app, () => sampler.runEnd());
+		sampler.start();
+		await vi.advanceTimersByTimeAsync(0);
+		harness.closeGate.setDirty(DIRTY);
+
+		harness.quit();
+		harness.closeGate.confirmClose({ proceed: false });
+
+		expect(harness.isDestroyed()).toBe(false);
+		expect(kinds("app.memory.run-end")).toBe(0);
+		expect(sampler.isCapturing()).toBe(true);
+		const before = kinds("app.memory");
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(kinds("app.memory")).toBe(before + 1);
+	});
+
+	it("ends the run once when the quit is committed", async () => {
+		const harness = makeQuitHarness();
+		const { sampler, kinds } = makeSampler();
+		registerMemoryRunEnd(harness.app, () => sampler.runEnd());
+		sampler.start();
+		await vi.advanceTimersByTimeAsync(0);
+		harness.closeGate.setDirty(DIRTY);
+		harness.quit();
+		harness.closeGate.confirmClose({ proceed: false });
+		harness.closeGate.setDirty({ ...DIRTY, dirty: false });
+
+		harness.quit();
+
+		expect(harness.isDestroyed()).toBe(true);
+		expect(kinds("app.memory.run-end")).toBe(1);
 	});
 });
