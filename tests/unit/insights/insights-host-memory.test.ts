@@ -148,4 +148,34 @@ describe("InsightsHost memory surface", () => {
 			{ captureOn: false, status: null },
 		]);
 	});
+
+	it("clears and pushes the memory status when the worker re-fork gives up", () => {
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		const procs: FakeProc[] = [];
+		const sent: Array<[string, unknown]> = [];
+		const host = new InsightsHost({
+			userDataDir: ud(),
+			whisperDbPath: null,
+			pollIntervalMs: 3000,
+			forkWorker: () => {
+				const p = fakeProc();
+				procs.push(p);
+				return asProc(p);
+			},
+			send: (c, p) => sent.push([c, p]),
+			loadNoticeShown: () => true,
+			persistNoticeShown: () => {},
+		});
+		host.setEnabled(true);
+		procs[0]!.emit("spawn");
+		procs[0]!.emit("message", { kind: "memoryStatus", status: STATUS });
+		// Every worker from here on dies at boot without reporting in.
+		for (let i = 0; i < 6; i++) procs.at(-1)!.emit("exit");
+		expect(procs).toHaveLength(6);
+		expect(host.getMemoryStatus()).toEqual({ captureOn: true, status: null });
+		expect(sent.at(-1)).toEqual([
+			"insights:memoryStatus",
+			{ captureOn: true, status: null },
+		]);
+	});
 });

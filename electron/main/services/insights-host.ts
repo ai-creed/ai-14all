@@ -437,6 +437,9 @@ export class InsightsHost {
 				console.error(
 					`[insights] worker exited ${this.consecutiveReforks} times in a row without ever reporting in (a boot failure: corrupt store, disk full, EACCES); giving up on the automatic re-fork. Capture stays off until consent is toggled or the app restarts.`,
 				);
+				// Nothing evaluates memory now: the badge must not keep a stale level.
+				this.memoryStatus = null;
+				this.pushMemoryStatus();
 				return;
 			}
 			this.consecutiveReforks += 1;
