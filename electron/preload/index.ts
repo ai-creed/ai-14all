@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type {
 	Ai14AllDesktopApi,
+	InsightsMemoryStatusSnapshot,
 	UpdateInfo,
 } from "../../shared/contracts/commands.js";
 import type { UsageSnapshot } from "../../shared/models/usage.js";
@@ -492,6 +493,32 @@ const api: Ai14AllDesktopApi = {
 			const fn = (_e: unknown, view: "memory") => listener(view);
 			ipcRenderer.on("insights:showView", fn);
 			return () => ipcRenderer.removeListener("insights:showView", fn);
+		},
+		memory: {
+			runs() {
+				return ipcRenderer.invoke("insights:memoryRuns");
+			},
+			series(runId, range) {
+				return ipcRenderer.invoke("insights:memorySeries", runId, range);
+			},
+			findings(runId) {
+				return ipcRenderer.invoke("insights:memoryFindings", runId);
+			},
+			typical(runId, hours) {
+				return ipcRenderer.invoke("insights:memoryTypical", runId, hours);
+			},
+			ack(findingId) {
+				return ipcRenderer.invoke("insights:memoryAck", findingId);
+			},
+			getStatus() {
+				return ipcRenderer.invoke("insights:memoryStatus");
+			},
+			onStatus(listener) {
+				const fn = (_e: unknown, snapshot: InsightsMemoryStatusSnapshot) =>
+					listener(snapshot);
+				ipcRenderer.on("insights:memoryStatus", fn);
+				return () => ipcRenderer.removeListener("insights:memoryStatus", fn);
+			},
 		},
 	},
 	reviewComments: {
