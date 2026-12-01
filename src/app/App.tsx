@@ -129,6 +129,7 @@ import { PhoneBridgeDialogGate } from "./components/PhoneBridgeDialogGate";
 import { InsightsNotice } from "./components/InsightsNotice.js";
 import { InsightsOverlay } from "../features/insights/InsightsOverlay.js";
 import { useMemoryStatus } from "../features/insights/memory/hooks/use-memory-status.js";
+import { useInsightsOverlayState } from "../features/insights/memory/hooks/use-insights-overlay-state.js";
 import { useRendererMemoryReporter } from "../features/insights/memory/hooks/use-renderer-memory-reporter.js";
 import {
 	buildRendererMemoryReport,
@@ -189,13 +190,14 @@ function AppContent() {
 		handleSidebarResizeStart,
 	} = usePaneResizers({});
 	const [reviewOpen, setReviewOpen] = useState(false);
-	const [insightsOpen, setInsightsOpen] = useState(false);
-	// Bumped on every badge -> overlay route; keys the overlay so a request
-	// while it is already open remounts it on the memory view.
-	const [insightsViewRequest, setInsightsViewRequest] = useState(0);
-	const [insightsInitialView, setInsightsInitialView] = useState<
-		"memory" | undefined
-	>(undefined);
+	const {
+		open: insightsOpen,
+		initialView: insightsInitialView,
+		viewRequest: insightsViewRequest,
+		openDashboard: openInsightsDashboard,
+		openMemoryView: openInsightsMemoryView,
+		close: closeInsights,
+	} = useInsightsOverlayState();
 	const chipBarRef = useRef<HTMLDivElement>(null);
 	const mainColRef = useRef<HTMLElement>(null);
 	const expandedPortalRef = useRef<ReviewExpandedPortalHandle>(null);
@@ -287,8 +289,8 @@ function AppContent() {
 	// `window.ai14all` and this must not throw there.
 	const handleInsightsDetach = useCallback(() => {
 		void window.ai14all?.insights?.detach();
-		setInsightsOpen(false);
-	}, []);
+		closeInsights();
+	}, [closeInsights]);
 
 	// The detached window's close is reported here for EVERY close path
 	// (detach-close, explicit reattach, and the user's own OS chrome close
@@ -296,24 +298,20 @@ function AppContent() {
 	// overlay — an OS-driven close must not (decision 3: chip state only).
 	useEffect(() => {
 		return window.ai14all?.insights?.onWindowClosed((payload) => {
-			if (payload.reattach) setInsightsOpen(true);
+			if (payload.reattach) openInsightsDashboard();
 		});
-	}, []);
+	}, [openInsightsDashboard]);
 
 	const openInsightsMemory = useCallback(() => {
 		void (async () => {
 			try {
 				const result = await window.ai14all?.insights?.openMemory();
-				if (result?.target === "overlay") {
-					setInsightsInitialView("memory");
-					setInsightsViewRequest((n) => n + 1);
-					setInsightsOpen(true);
-				}
+				if (result?.target === "overlay") openInsightsMemoryView();
 			} catch {
 				// best-effort: the badge click must never throw into React
 			}
 		})();
-	}, []);
+	}, [openInsightsMemoryView]);
 
 	const memoryStatus = useMemoryStatus();
 	useRendererMemoryReporter(
@@ -1841,10 +1839,10 @@ function AppContent() {
 				id: "insights.openDashboard",
 				title: "Insights: open dashboard",
 				group: "Insights",
-				run: () => setInsightsOpen(true),
+				run: openInsightsDashboard,
 			},
 		],
-		[setInsightsOpen],
+		[openInsightsDashboard],
 	);
 
 	// Cmd+; / Ctrl+; — toggle note sheet
@@ -2432,10 +2430,7 @@ function AppContent() {
 									.map((w) => w.path)}
 								onOpenPlugins={() => setPluginsDialogOpen(true)}
 								onOpenPhoneBridge={openPhoneBridge}
-								onOpenInsights={() => {
-									setInsightsInitialView(undefined);
-									setInsightsOpen(true);
-								}}
+								onOpenInsights={openInsightsDashboard}
 								onOpenInsightsMemory={openInsightsMemory}
 							/>
 
@@ -2771,7 +2766,7 @@ function AppContent() {
 									workspaces={workspaceIndex}
 									initialView={insightsInitialView}
 									processLabels={insightsProcessLabels}
-									onClose={() => setInsightsOpen(false)}
+									onClose={closeInsights}
 									onDetach={handleInsightsDetach}
 									onOpenSettings={() => setSettingsDialogOpen(true)}
 								/>
