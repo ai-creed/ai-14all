@@ -197,6 +197,14 @@ export class AgentPtyCatalog {
 			}));
 	}
 
+	/** Read-only list of the mirrors this catalog currently owns. */
+	heldMirrors(): Array<{ sessionId: string; mirror: PtyMirror }> {
+		return [...this.entries.values()].map((e) => ({
+			sessionId: e.terminalSessionId,
+			mirror: e.mirror,
+		}));
+	}
+
 	getEntry(worktreeId: string, agentId: string) {
 		const entry = this.entries.get(this.key(worktreeId, agentId));
 		return entry

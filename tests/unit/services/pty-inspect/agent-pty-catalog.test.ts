@@ -35,6 +35,18 @@ function harness(opts?: { intentTimeoutMs?: number }) {
 }
 
 describe("AgentPtyCatalog", () => {
+	it("lists catalog-held mirrors and drops them on remove", () => {
+		const { catalog, spawn, upsert } = harness();
+		const m = spawn("term-1");
+		upsert();
+		const held = catalog.heldMirrors();
+		expect(held).toHaveLength(1);
+		expect(held[0].sessionId).toBe("term-1");
+		expect(held[0].mirror).toBe(m);
+		catalog.remove("wt-1", "proc-1");
+		expect(catalog.heldMirrors()).toEqual([]);
+	});
+
 	it("enumerates only agent-detected entries and stays sticky through detection reset (spec §1.2)", () => {
 		const { catalog, spawn, upsert } = harness();
 		spawn("term-1");
