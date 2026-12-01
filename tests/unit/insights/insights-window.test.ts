@@ -17,7 +17,19 @@ const h = vi.hoisted(() => {
 		options: { width?: number; height?: number };
 		bounds: { x: number; y: number; width: number; height: number };
 		focus = vi.fn();
-		webContents = {};
+		webContents = {
+			id: 42,
+			send: vi.fn(),
+			listeners: new Map<string, Listener[]>(),
+			once(event: string, cb: Listener) {
+				const list = this.listeners.get(event) ?? [];
+				list.push(cb);
+				this.listeners.set(event, list);
+			},
+			emit(event: string) {
+				for (const cb of this.listeners.get(event) ?? []) cb();
+			},
+		};
 		private listeners = new Map<string, Listener[]>();
 		private destroyed = false;
 
@@ -147,5 +159,48 @@ describe("insights window sizing (spec §2 decision 4, v5)", () => {
 		svc.open();
 		expect(FakeWin.instances).toHaveLength(1);
 		expect(lastWin().focus).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("insights window identity and view focus", () => {
+	it("open('memory') on a live window focuses and sends insights:showView", () => {
+		const svc = createInsightsWindowService(() => {});
+		svc.open();
+		svc.open("memory");
+		expect(lastWin().focus).toHaveBeenCalledTimes(1);
+		expect(lastWin().webContents.send).toHaveBeenCalledWith(
+			"insights:showView",
+			"memory",
+		);
+	});
+
+	it("open() on a live window sends no view", () => {
+		const svc = createInsightsWindowService(() => {});
+		svc.open();
+		svc.open();
+		expect(lastWin().webContents.send).not.toHaveBeenCalled();
+	});
+
+	it("open('memory') on a new window sends the view after did-finish-load", () => {
+		const svc = createInsightsWindowService(() => {});
+		svc.open("memory");
+		expect(lastWin().webContents.send).not.toHaveBeenCalled();
+		lastWin().webContents.emit("did-finish-load");
+		expect(lastWin().webContents.send).toHaveBeenCalledWith(
+			"insights:showView",
+			"memory",
+		);
+	});
+
+	it("webContentsId and isOpen reflect the window lifecycle", () => {
+		const svc = createInsightsWindowService(() => {});
+		expect(svc.webContentsId()).toBeNull();
+		expect(svc.isOpen()).toBe(false);
+		svc.open();
+		expect(svc.webContentsId()).toBe(42);
+		expect(svc.isOpen()).toBe(true);
+		lastWin().close();
+		expect(svc.webContentsId()).toBeNull();
+		expect(svc.isOpen()).toBe(false);
 	});
 });

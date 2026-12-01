@@ -38,7 +38,12 @@ export function createInsightsWindowService(
 	// 1120×720 default. Optional + nullable so a destroyed main window (or a
 	// caller without one) degrades to the fixed fallback.
 	getDefaultSize?: () => { width: number; height: number } | null,
-): { open(): void; close(reattach: boolean): void } {
+): {
+	open(view?: "memory"): void;
+	close(reattach: boolean): void;
+	webContentsId(): number | null;
+	isOpen(): boolean;
+} {
 	let win: BrowserWindow | null = null;
 	let closingForReattach = false;
 	// Last user-set size, captured when a window closes; wins over
@@ -46,9 +51,10 @@ export function createInsightsWindowService(
 	// persisted across restarts (decision 3), so its size isn't either.
 	let lastSize: { width: number; height: number } | null = null;
 
-	function open(): void {
+	function open(view?: "memory"): void {
 		if (win && !win.isDestroyed()) {
 			win.focus();
+			if (view) win.webContents.send("insights:showView", view);
 			return;
 		}
 		// Reset stale intent from a prior close cycle: without this, a leftover
@@ -71,6 +77,12 @@ export function createInsightsWindowService(
 			},
 		});
 		installNavigationGuard(win.webContents); // same guard, byte-identical policy
+		if (view) {
+			const contents = win.webContents;
+			contents.once("did-finish-load", () => {
+				contents.send("insights:showView", view);
+			});
+		}
 		if (process.env.ELECTRON_RENDERER_URL) {
 			void win.loadURL(`${process.env.ELECTRON_RENDERER_URL}/dashboard.html`);
 		} else {
@@ -105,5 +117,13 @@ export function createInsightsWindowService(
 		win.close();
 	}
 
-	return { open, close };
+	function isOpen(): boolean {
+		return win !== null && !win.isDestroyed();
+	}
+
+	function webContentsId(): number | null {
+		return win && !win.isDestroyed() ? win.webContents.id : null;
+	}
+
+	return { open, close, webContentsId, isOpen };
 }
