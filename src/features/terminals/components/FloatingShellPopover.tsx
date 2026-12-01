@@ -51,9 +51,9 @@ const HEADER_KEEP_PX = 28;
 
 /**
  * The expanded throwaway shell, a header-anchored drop-down popover over the
- * grid. Reuses TerminalPane for the body so it inherits replay-on-mount and the
- * existing xterm key handling. After the shell exits it lingers (the retained
- * replay buffer repopulates the pane) until the user dismisses it.
+ * grid. Reuses TerminalPane for the body so it inherits registry attach and the
+ * existing xterm key handling. After the shell exits it lingers (the registry
+ * keeps the same terminal alive across remounts) until the user dismisses it.
  *
  * Draggable by its header: the first drag switches it from the CSS anchor to a
  * fixed viewport position; double-clicking the header snaps it back. The owner

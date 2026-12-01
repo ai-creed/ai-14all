@@ -258,7 +258,8 @@ test.describe.serial("Throwaway shell", () => {
 		test.setTimeout(90_000);
 		await spawnFloatingShell();
 		const pill: Locator = allPills().first();
-		await typeInPopover("echo BYE_FLOAT; exit");
+		// printf, so the marker appears only in the output, never in the typed input.
+		await typeInPopover("printf 'BYE_%s\\n' FLOAT; exit");
 
 		// The shell exits; popover lingers showing the final output, and the pill
 		// reflects the exited (not running) state.
@@ -269,7 +270,7 @@ test.describe.serial("Throwaway shell", () => {
 			timeout: 15_000,
 		});
 
-		// Minimize then re-expand: the retained replay buffer repopulates the pane.
+		// Minimize then re-expand: the registry keeps the same terminal across the remount.
 		await page.getByTestId("floating-shell-minimize").click();
 		await expect(popover()).toHaveCount(0, { timeout: 10_000 });
 		await allPills().first().getByRole("button").first().click();
@@ -327,9 +328,8 @@ test.describe.serial("Throwaway shell", () => {
 		await page.getByTestId("floating-shell-close").click();
 		await expect(popover()).toHaveCount(0, { timeout: 10_000 });
 		await expect(allPills()).toHaveCount(0, { timeout: 10_000 });
-		// NOTE: the buffer-free guarantee (clearReplayOutput) is asserted at unit
-		// level in Task 7's handleCloseFloatingShell tests; the e2e cannot observe
-		// the in-memory replay map, so this UI check alone is not a full guard.
+		// NOTE: the registry release on dismissal is asserted at unit level in
+		// the handleCloseFloatingShell tests (removeSession releases).
 	});
 
 	test("pin moves the shell into the grid, reusing the PTY", async () => {

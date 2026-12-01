@@ -282,6 +282,7 @@ export function registerIpcHandlers(
 	): TerminalWatchStateEvent => ({
 		sessionId: ev.terminalSessionId,
 		phoneOwned: ev.phoneOwned,
+		wasPhoneOwned: ev.wasPhoneOwned,
 		cols: ev.cols,
 		rows: ev.rows,
 		provider: ev.provider,

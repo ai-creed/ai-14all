@@ -75,6 +75,18 @@ export function isFloatingShell(
 	);
 }
 
+/**
+ * Every process id in a worktree session that owns a terminal: slotted
+ * processes followed by floating (throwaway) shells. Worktree removal walks
+ * this list so each terminal reaches `removeSession` and releases its
+ * renderer terminal-registry entry.
+ */
+export function worktreeTerminalProcessIds(
+	session: Pick<WorktreeSession, "processSessionIds" | "floatingShellIds">,
+): string[] {
+	return [...session.processSessionIds, ...session.floatingShellIds];
+}
+
 export type WorkspaceAction =
 	| { type: "workspace/loadWorktrees"; worktrees: Worktree[] }
 	| { type: "session/selectWorktree"; worktreeId: string }

@@ -135,6 +135,7 @@ describe("useWorkspaceRemoval", () => {
 				appWorkspaces,
 				dispatchAppWorkspaces,
 				stopSession,
+				removeSession: vi.fn(),
 			}),
 		);
 
@@ -191,6 +192,7 @@ describe("useWorkspaceRemoval", () => {
 				appWorkspaces,
 				dispatchAppWorkspaces,
 				stopSession,
+				removeSession: vi.fn(),
 			}),
 		);
 
@@ -204,5 +206,69 @@ describe("useWorkspaceRemoval", () => {
 			type: "workspace/remove",
 			workspaceId: "ws-b",
 		});
+	});
+	it("releases every process's terminal session (live and exited) after stopping, so no registry entry outlives the workspace", async () => {
+		vi.spyOn(window, "confirm").mockReturnValue(true);
+		const callOrder: string[] = [];
+		const stopSession = vi.fn((id: string) => {
+			callOrder.push(`stop:${id}`);
+			return Promise.resolve();
+		});
+		const removeSession = vi.fn((id: string) => {
+			callOrder.push(`release:${id}`);
+		});
+		const dispatchAppWorkspaces = vi.fn<(action: AppWorkspacesAction) => void>(
+			() => {
+				callOrder.push("dispatch");
+			},
+		);
+
+		const liveProcess = makeProcess({
+			id: "proc-live",
+			status: "running",
+			terminalSessionId: "term-live",
+		});
+		const exitedProcess = makeProcess({
+			id: "proc-exited",
+			status: "exited",
+			terminalSessionId: "term-exited",
+		});
+		const neverStarted = makeProcess({
+			id: "proc-none",
+			status: "exited",
+			terminalSessionId: null,
+		});
+		const appWorkspaces: AppWorkspacesState = {
+			activeWorkspaceId: "ws-a",
+			workspaceOrder: ["ws-a"],
+			workspacesById: {
+				"ws-a": makeAppWorkspace({
+					workspaceState: makeWorkspaceState({
+						[liveProcess.id]: liveProcess,
+						[exitedProcess.id]: exitedProcess,
+						[neverStarted.id]: neverStarted,
+					}),
+				}),
+			},
+		};
+
+		const { result } = renderHook(() =>
+			useWorkspaceRemoval({
+				appWorkspaces,
+				dispatchAppWorkspaces,
+				stopSession,
+				removeSession,
+			}),
+		);
+
+		await result.current.handleRemoveWorkspace("ws-a");
+
+		expect(removeSession).toHaveBeenCalledTimes(2);
+		expect(removeSession).toHaveBeenCalledWith("term-live");
+		expect(removeSession).toHaveBeenCalledWith("term-exited");
+		expect(callOrder.indexOf("stop:term-live")).toBeLessThan(
+			callOrder.indexOf("release:term-live"),
+		);
+		expect(callOrder.indexOf("dispatch")).toBe(callOrder.length - 1);
 	});
 });

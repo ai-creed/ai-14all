@@ -703,4 +703,7 @@ if (process.env.AI14ALL_E2E) {
 		"__ai14allSuppressOnboarding",
 		process.env.AI14ALL_E2E_ONBOARDING !== "1",
 	);
+	// Lets the renderer terminal registry publish its e2e debug seam
+	// (window.__ai14allTerminalRegistry: entries() and holdAttach()).
+	contextBridge.exposeInMainWorld("__ai14allE2eTerminalDebug", true);
 }

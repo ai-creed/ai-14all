@@ -3,7 +3,6 @@ import type { MutableRefObject } from "react";
 import type { ProcessSession } from "../../../shared/models/process-session";
 import type { TerminalSession } from "../../../shared/models/terminal-session";
 import type { Worktree } from "../../../shared/models/worktree";
-import { clearReplayOutput } from "../../features/terminals/logic/replay-buffer";
 import { notifyToast } from "../../features/ui/toast/ToastProvider";
 import { commandSubmitKey } from "../../lib/command-submit-key";
 import {
@@ -114,7 +113,6 @@ export function useFloatingShellActions(
 			}
 			outputPreviewBuffersRef.current.delete(terminalSessionId);
 			removeSession(terminalSessionId);
-			clearReplayOutput(terminalSessionId);
 		},
 		[stopSession, removeSession, outputPreviewBuffersRef],
 	);
@@ -188,7 +186,6 @@ export function useFloatingShellActions(
 				} finally {
 					outputPreviewBuffersRef.current.delete(terminalId);
 					removeSession(terminalId);
-					clearReplayOutput(terminalId);
 				}
 			}
 			createScopedWorkspaceDispatch(workspaceId)({

@@ -45,6 +45,8 @@ vi.mock("../../../src/lib/desktop-client", () => ({
 		resize: vi.fn(),
 		stop: vi.fn(),
 		list: vi.fn().mockResolvedValue([]),
+		onWatchState: vi.fn(() => () => {}),
+		getWatchState: vi.fn(() => Promise.resolve(null)),
 		onOutput: vi.fn(
 			(listener: (event: { sessionId: string; data: string }) => void) => {
 				mockTerminalOutputListeners.push(listener);

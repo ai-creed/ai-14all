@@ -34,6 +34,9 @@ export type WatchStateEvent = {
 	worktreeId: string;
 	agentId: string;
 	phoneOwned: boolean;
+	/** Ownership last DELIVERED for this terminalSessionId before this event
+	 * (§3.5.2). Always true on getWatchState point-in-time replies. */
+	wasPhoneOwned: boolean;
 	cols: number | null; // clamped phone geometry while phone-owned, else null
 	rows: number | null;
 	provider: string | null;
@@ -208,14 +211,22 @@ export class PtySubscriptionRegistry {
 	onWatchState(cb: (ev: WatchStateEvent) => void): void {
 		this.watchStateListeners.push(cb);
 	}
-	private notifyWatchState(ev: WatchStateEvent): void {
-		for (const cb of this.watchStateListeners) cb(ev);
+	private readonly deliveredOwned = new Map<string, boolean>();
+	private notifyWatchState(ev: Omit<WatchStateEvent, "wasPhoneOwned">): void {
+		const out: WatchStateEvent = {
+			...ev,
+			wasPhoneOwned: this.deliveredOwned.get(ev.terminalSessionId) ?? false,
+		};
+		this.deliveredOwned.set(ev.terminalSessionId, ev.phoneOwned);
+		for (const cb of this.watchStateListeners) cb(out);
 	}
 
 	// Pure transform: watch → wire event. Standalone from the emit/dedupe
 	// policy so Task 5's getWatchState can reuse it for a point-in-time read
 	// without going through setWatchViewport.
-	private buildWatchOwnedEvent(watch: WatchState): WatchStateEvent {
+	private buildWatchOwnedEvent(
+		watch: WatchState,
+	): Omit<WatchStateEvent, "wasPhoneOwned"> {
 		const geometry = watch.pending ?? watch.lastApplied;
 		return {
 			terminalSessionId: watch.terminalSessionId,
@@ -728,7 +739,7 @@ export class PtySubscriptionRegistry {
 		const watch = this.watch;
 		if (!watch || watch.terminalSessionId !== terminalSessionId) return null;
 		if (watch.owner !== "phone") return null;
-		return this.buildWatchOwnedEvent(watch);
+		return { ...this.buildWatchOwnedEvent(watch), wasPhoneOwned: true };
 	}
 
 	teardown(cause: "peer-detach" | "re-pair" | "session-teardown"): void {

@@ -75,7 +75,10 @@ test.describe.serial("Cumulative flow — Phase 0", () => {
 				.locator(".shell-terminal-slot:not(.shell-terminal-slot--empty)")
 				.first(),
 		).toBeVisible({ timeout: 10_000 });
-		await expect(page.locator(".xterm")).toHaveCount(1, { timeout: 10_000 });
+		await expect(page.locator("[data-terminal-session-id] .xterm")).toHaveCount(
+			1,
+			{ timeout: 10_000 },
+		);
 
 		const terminalSection = page.locator(".shell-terminal-section");
 		await expect(terminalSection).toBeVisible();
@@ -86,7 +89,9 @@ test.describe.serial("Cumulative flow — Phase 0", () => {
 	});
 
 	test("runs a shell command inside the selected worktree", async () => {
-		const textarea = page.locator(".xterm-helper-textarea");
+		const textarea = page.locator(
+			"[data-terminal-session-id] .xterm-helper-textarea",
+		);
 		await textarea.waitFor({ state: "attached" });
 		await textarea.focus();
 
@@ -94,7 +99,9 @@ test.describe.serial("Cumulative flow — Phase 0", () => {
 		await page.keyboard.press("Enter");
 
 		await expect(
-			page.locator(".xterm-accessibility-tree").first(),
+			page
+				.locator("[data-terminal-session-id] .xterm-accessibility-tree")
+				.first(),
 		).toContainText("phase-0", { timeout: 10_000 });
 	});
 

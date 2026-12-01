@@ -276,7 +276,10 @@ test("don't-ask-again silences restart independently — close still asks", asyn
 
 test("data-focus tracks real keyboard focus", async () => {
 	const slot = page.getByTestId("slot-0");
-	await page.locator(".xterm-helper-textarea").first().focus();
+	await page
+		.locator("[data-terminal-session-id] .xterm-helper-textarea")
+		.first()
+		.focus();
 	await expect(slot).toHaveAttribute("data-focus", "typing");
 	// Cmd/Ctrl+F opens the find bar INSIDE the pane — still typing.
 	await page.keyboard.press(
@@ -289,7 +292,10 @@ test("data-focus tracks real keyboard focus", async () => {
 	// keyboard focus outside the pane. Opened via the EXISTING helper —
 	// Meta+KeyP on macOS, Control+Shift+KeyP elsewhere (helpers/files-overlay.ts:8);
 	// a bare Control+P would not open it off-mac.
-	await page.locator(".xterm-helper-textarea").first().focus();
+	await page
+		.locator("[data-terminal-session-id] .xterm-helper-textarea")
+		.first()
+		.focus();
 	await expect(slot).toHaveAttribute("data-focus", "typing");
 	await openFilesOverlayViaShortcut(page);
 	await expect(page.locator(".shell-files-overlay__search")).toBeFocused();

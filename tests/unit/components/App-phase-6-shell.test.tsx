@@ -58,6 +58,15 @@ const onOpenPickerMock = vi.hoisted(() =>
 	}),
 );
 
+vi.mock("../../../src/features/terminals/logic/terminal-registry", () => ({
+	terminalRegistry: {
+		start: vi.fn(),
+		write: vi.fn(),
+		release: vi.fn(),
+		has: vi.fn(() => false),
+	},
+}));
+
 vi.mock("../../../src/lib/desktop-client", () => ({
 	workspace: {
 		openRepository: openRepositoryMock,
@@ -78,6 +87,8 @@ vi.mock("../../../src/lib/desktop-client", () => ({
 		sendInput: sendInputMock,
 		resize: vi.fn(),
 		stop: vi.fn(),
+		onWatchState: vi.fn(() => () => {}),
+		getWatchState: vi.fn(() => Promise.resolve(null)),
 		onOutput: vi.fn(
 			(listener: (event: { sessionId: string; data: string }) => void) => {
 				outputListenersRef.current.push(listener);

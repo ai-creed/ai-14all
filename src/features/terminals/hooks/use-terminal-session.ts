@@ -8,6 +8,7 @@ import type {
 } from "../../../../shared/contracts/events";
 import { terminals } from "../../../lib/desktop-client";
 import { logRendererShellEvent } from "../logic/shell-event-logger";
+import { terminalRegistry } from "../logic/terminal-registry";
 
 export type RuntimeListeners = {
 	onOutput?: (event: TerminalOutputEvent) => void;
@@ -42,6 +43,8 @@ export function useTerminalSession(
 	listenersRef.current = listeners;
 
 	useEffect(() => {
+		// The registry must be watching before any output can flow into it.
+		terminalRegistry.start();
 		const unsubOutput = terminals.onOutput((event) => {
 			listenersRef.current?.onOutput?.(event);
 		});
@@ -126,6 +129,7 @@ export function useTerminalSession(
 	}, []);
 
 	const removeSession = useCallback((sessionId: string) => {
+		terminalRegistry.release(sessionId);
 		setSessions((prev) => prev.filter((session) => session.id !== sessionId));
 	}, []);
 

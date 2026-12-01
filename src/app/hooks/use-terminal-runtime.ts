@@ -2,7 +2,6 @@ import { useCallback, useMemo, useRef } from "react";
 import type { Dispatch, MutableRefObject } from "react";
 import {
 	workspaceReducer,
-	isFloatingShell,
 	type WorkspaceAction,
 	type WorkspaceState,
 } from "../../features/workspace/logic/workspace-state";
@@ -17,10 +16,7 @@ import {
 } from "../../features/terminals/hooks/use-terminal-session";
 import { deriveAttentionState } from "../../features/terminals/logic/process-attention";
 import { consumeOutputPreview } from "../../features/terminals/logic/output-preview";
-import {
-	recordReplayOutput,
-	clearReplayOutput,
-} from "../../features/terminals/logic/replay-buffer";
+import { terminalRegistry } from "../../features/terminals/logic/terminal-registry";
 import { logRendererShellEvent } from "../../features/terminals/logic/shell-event-logger";
 import { classifyOutput } from "../../features/terminals/logic/agent-attention";
 import { diagnostics } from "../../lib/desktop-client";
@@ -117,10 +113,7 @@ export function useTerminalRuntime(options: Options): UseTerminalRuntime {
 			onOutput: (event: { sessionId: string; data: string }) => {
 				const found = findProcessByTerminalSessionId(event.sessionId);
 				if (!found) return;
-				// Buffer raw output so a pane remounted later (e.g. after switching
-				// the selected worktree-session away and back) can replay it into
-				// its fresh xterm instead of rendering blank.
-				recordReplayOutput(event.sessionId, event.data);
+				terminalRegistry.write(event.sessionId, event.data);
 				const priorBuffer =
 					outputPreviewBuffersRef.current.get(event.sessionId) ?? "";
 				const previewUpdate = consumeOutputPreview(priorBuffer, event.data);
@@ -216,22 +209,6 @@ export function useTerminalRuntime(options: Options): UseTerminalRuntime {
 				const found = findProcessByTerminalSessionId(event.sessionId);
 				if (!found) return;
 				outputPreviewBuffersRef.current.delete(event.sessionId);
-				// Floating throwaway shells linger after exit (spec §5.4): retain the
-				// replay buffer so a minimized or worktree-switched popover remounted
-				// after exit still shows final output. Freed on dismissal
-				// (handleCloseFloatingShell → clearReplayOutput). Slotted shells keep
-				// the existing clear-on-exit behavior.
-				const ownerState =
-					appWorkspacesRef.current.workspacesById[found.workspaceId]
-						?.workspaceState ?? null;
-				const isFloating =
-					ownerState !== null &&
-					isFloatingShell(
-						ownerState,
-						found.process.worktreeId,
-						found.process.id,
-					);
-				if (!isFloating) clearReplayOutput(event.sessionId);
 				const lastAgentReason =
 					lastAgentReasonBySessionRef.current.get(event.sessionId) ?? null;
 				lastAgentReasonBySessionRef.current.delete(event.sessionId);
@@ -321,19 +298,6 @@ export function useTerminalRuntime(options: Options): UseTerminalRuntime {
 				const found = findProcessByTerminalSessionId(event.sessionId);
 				if (!found) return;
 				outputPreviewBuffersRef.current.delete(event.sessionId);
-				// Mirror onExit: floating shells retain the replay buffer so a
-				// minimized/switched popover can still show final output after error.
-				const ownerState =
-					appWorkspacesRef.current.workspacesById[found.workspaceId]
-						?.workspaceState ?? null;
-				const isFloating =
-					ownerState !== null &&
-					isFloatingShell(
-						ownerState,
-						found.process.worktreeId,
-						found.process.id,
-					);
-				if (!isFloating) clearReplayOutput(event.sessionId);
 				lastAgentReasonBySessionRef.current.delete(event.sessionId);
 				const { process, workspaceId: ownerWsId } = found;
 				const action: WorkspaceAction = {

@@ -51,10 +51,13 @@ vi.mock("../../../src/lib/desktop-client", () => ({
 	},
 }));
 
-vi.mock("../../../src/features/terminals/logic/replay-buffer", () => ({
-	recordReplayOutput: vi.fn(),
-	clearReplayOutput: vi.fn(),
-	getReplayOutput: vi.fn(() => ""),
+vi.mock("../../../src/features/terminals/logic/terminal-registry", () => ({
+	terminalRegistry: {
+		start: vi.fn(),
+		write: vi.fn(),
+		release: vi.fn(),
+		has: vi.fn(() => false),
+	},
 }));
 
 const worktree = {

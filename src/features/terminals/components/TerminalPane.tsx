@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { Terminal, type ITheme } from "xterm";
-import { FitAddon } from "@xterm/addon-fit";
-import { SearchAddon } from "xterm-addon-search";
+import type { ITheme, Terminal } from "xterm";
+import type { FitAddon } from "@xterm/addon-fit";
+import type { SearchAddon } from "xterm-addon-search";
 import "xterm/css/xterm.css";
 import type { TerminalSession } from "../../../../shared/models/terminal-session";
-import { TERMINAL_SCROLLBACK_ROWS } from "../../../../shared/constants/terminal-geometry";
 import { files, terminals } from "../../../lib/desktop-client";
 import { logRendererShellEvent } from "../logic/shell-event-logger";
-import { getReplayOutput } from "../logic/replay-buffer";
+import {
+	terminalRegistry,
+	type AttachHandle,
+} from "../logic/terminal-registry";
+import {
+	clearStaleScrollIgnore,
+	syncViewportFromBuffer,
+} from "../logic/xterm-viewport-sync";
 import { usePhoneWatchState } from "../hooks/use-phone-watch-state";
 import { PhoneWatchChip } from "./PhoneWatchChip";
 import { PhoneWatchPleat } from "./PhoneWatchPleat";
@@ -66,9 +72,9 @@ type Props = {
 };
 
 /**
- * Renders a single xterm.js terminal pane for a given session.
- * When `visible` is false the container is hidden via CSS but NOT unmounted,
- * so the xterm instance keeps buffering output from the still-running PTY.
+ * Attaches the session's registry-owned xterm terminal into this pane. The
+ * terminal outlives the pane: unmount detaches it back to the registry's
+ * parking host, where it keeps receiving output, and a remount re-attaches it.
  */
 export function TerminalPane({
 	session,
@@ -84,20 +90,18 @@ export function TerminalPane({
 	onTypingFocusChange,
 }: Props) {
 	const watch = usePhoneWatchState(session.id);
-	// Render-refreshed ref so the mount-once output subscription below always
-	// sees the latest `watch` (belt-and-braces — the hook's returned functions
-	// and frozenRef are already identity-stable across renders).
-	const watchRef = useRef(watch);
-	watchRef.current = watch;
 
 	const containerRef = useRef<HTMLDivElement>(null);
-	const termRef = useRef<Terminal | null>(null);
-	const fitAddonRef = useRef<FitAddon | null>(null);
-	// Root element ref: used to mirror the live xterm font size onto a DOM
-	// attribute so e2e can assert the rendered terminal size (see font effect).
+	// The current attach. Effects check terminalRegistry.isCurrent(handle)
+	// before fitting, resizing or scrolling, so a stale handle is inert.
+	const handleRef = useRef<AttachHandle | null>(null);
+	// Cancels the single active whenMeasured poll for this pane, if any.
+	const cancelMeasureRef = useRef<(() => void) | null>(null);
+	// Root element ref: used to mirror the live xterm font size and measured
+	// geometry onto DOM attributes so e2e can assert them.
 	const paneRootRef = useRef<HTMLElement | null>(null);
-	// Holds the latest fontSize for the mount-time terminal creation, which only
-	// re-runs on session.id. Live changes are applied by the effect below.
+	// Holds the latest fontSize for the attach effect, which only re-runs on
+	// session.id. Live changes are applied by the effect below.
 	const fontSizeRef = useRef(fontSize);
 	// Same pattern for the color theme.
 	const themeRef = useRef(theme);
@@ -107,18 +111,17 @@ export function TerminalPane({
 	const searchAddonRef = useRef<SearchAddon | null>(null);
 	const searchResultsDisposeRef = useRef<{ dispose: () => void } | null>(null);
 	const findInputRef = useRef<HTMLInputElement | null>(null);
-	const unsubOutputRef = useRef<(() => void) | null>(null);
 	const paneInstanceIdRef = useRef(
 		`pane_${session.id}_${Math.random().toString(36).slice(2, 8)}`,
 	);
 	const isLive = session.status === "running" || session.status === "idle";
-	/**
-	 * Viewport row offset saved the moment this pane becomes hidden.
-	 * Restored after fit() when the pane becomes visible again, so that
-	 * output arriving while hidden (which auto-scrolls xterm internally)
-	 * does not clobber the user's scroll position.
-	 */
-	const savedScrollRef = useRef<number | null>(null);
+	// Render-refreshed refs read by the attach effect and the measured callback.
+	const visibleRef = useRef(visible);
+	visibleRef.current = visible;
+	const isLiveRef = useRef(isLive);
+	isLiveRef.current = isLive;
+	const onTitleChangeRef = useRef(onTitleChange);
+	onTitleChangeRef.current = onTitleChange;
 
 	const [findOpen, setFindOpen] = useState(false);
 	const [findQuery, setFindQuery] = useState("");
@@ -127,6 +130,22 @@ export function TerminalPane({
 		resultIndex: -1,
 		resultCount: 0,
 	});
+
+	// The SearchAddon lives in the registry entry; the results subscription is
+	// per attach.
+	const ensureSearchAddon = useCallback((): SearchAddon | null => {
+		if (searchAddonRef.current) return searchAddonRef.current;
+		const handle = handleRef.current;
+		if (!handle) return null;
+		const addon = handle.ensureSearchAddon();
+		searchAddonRef.current = addon;
+		searchResultsDisposeRef.current = addon.onDidChangeResults(
+			({ resultIndex, resultCount }) => {
+				setFindResults({ resultIndex, resultCount });
+			},
+		);
+		return addon;
+	}, []);
 
 	/**
 	 * Fit the terminal to its container while preserving the scroll anchor.
@@ -137,25 +156,6 @@ export function TerminalPane({
 	 *  - Cursor NOT visible → user scrolled away to read history; restore
 	 *    the previous viewportY as closely as possible.
 	 */
-	const ensureSearchAddon = useCallback((): SearchAddon | null => {
-		if (searchAddonRef.current) return searchAddonRef.current;
-		const term = termRef.current;
-		if (!term) return null;
-		// Opt into proposed API only now — needed for SearchAddon's decoration
-		// rendering. Doing it on first use keeps idle panes off the proposed
-		// init path entirely.
-		term.options.allowProposedApi = true;
-		const addon = new SearchAddon();
-		term.loadAddon(addon);
-		searchAddonRef.current = addon;
-		searchResultsDisposeRef.current = addon.onDidChangeResults(
-			({ resultIndex, resultCount }) => {
-				setFindResults({ resultIndex, resultCount });
-			},
-		);
-		return addon;
-	}, []);
-
 	const fitPreservingScroll = useCallback(
 		(term: Terminal, fitAddon: FitAddon) => {
 			const buf = term.buffer.active;
@@ -181,7 +181,41 @@ export function TerminalPane({
 		[],
 	);
 
-	// Mount the xterm instance once.
+	// Test seam: mirror the terminal's fitted geometry onto the pane root after
+	// every fit path (measured, ResizeObserver, fitSignal, font size) so e2e reads fresh values.
+	const publishGeometry = useCallback((term: Terminal) => {
+		paneRootRef.current?.setAttribute("data-terminal-cols", String(term.cols));
+		paneRootRef.current?.setAttribute("data-terminal-rows", String(term.rows));
+	}, []);
+
+	// Starts the pane's single measurement poll for `handle`. Once xterm has
+	// valid cell metrics, fit like the ResizeObserver path, size the PTY, and
+	// resync the DOM scroll position from the buffer.
+	const startMeasure = useCallback(
+		(handle: AttachHandle) => {
+			cancelMeasureRef.current?.();
+			const measured = () => {
+				// Belt-and-braces for a callback in flight in the same frame as a hide.
+				if (!visibleRef.current || !terminalRegistry.isCurrent(handle)) return;
+				const { term, fitAddon } = handle;
+				// Before the fit: a resizing fit's own scrollTop write must keep
+				// the flag it sets for the scroll event it fires.
+				clearStaleScrollIgnore(term);
+				fitPreservingScroll(term, fitAddon);
+				if (isLiveRef.current) {
+					terminals
+						.resize(handle.sessionId, term.cols, term.rows)
+						.catch(() => undefined);
+				}
+				syncViewportFromBuffer(term);
+				publishGeometry(term);
+			};
+			cancelMeasureRef.current = handle.whenMeasured(measured);
+		},
+		[fitPreservingScroll, publishGeometry],
+	);
+
+	// Log pane mount/unmount.
 	useEffect(() => {
 		void logRendererShellEvent({
 			event: "renderer-terminal-mounted",
@@ -208,38 +242,17 @@ export function TerminalPane({
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [session.id]);
 
-	// Mount the xterm instance once.
+	// Attach the registry's terminal for this session. The registry owns the
+	// Terminal, its output writes and keystroke forwarding; the pane only
+	// installs pane-scoped hooks and detaches on unmount (never disposes).
 	useEffect(() => {
-		if (!containerRef.current) return;
+		const container = containerRef.current;
+		if (!container) return;
 
-		const term = new Terminal({
-			cursorBlink: true,
-			scrollback: TERMINAL_SCROLLBACK_ROWS,
-			screenReaderMode: true,
-			fontSize: fontSizeRef.current,
-			theme: themeRef.current,
-			fontFamily:
-				'"AI14All Terminal Powerline", "Meslo LG M DZ for Powerline", "Meslo LG M for Powerline", "Hack", ui-monospace, Menlo, Monaco, monospace',
-		});
-		const fitAddon = new FitAddon();
-		term.loadAddon(fitAddon);
-		// SearchAddon is lazy-loaded on first Cmd+F. Loading it (and enabling
-		// allowProposedApi for its decoration API) at mount has been observed
-		// to race the renderer init across many panes at app start, surfacing
-		// as uncaught "Cannot read properties of undefined (reading
-		// 'dimensions')" in Viewport. Idle panes never trigger that path now.
-		term.open(containerRef.current);
-		// Repopulate the fresh xterm from the renderer-side replay buffer. This
-		// pane may be a remount — e.g. the user switched the selected worktree-
-		// session away and back, which disposed the previous xterm and its
-		// scrollback — and the PTY output stream has no backend replay. The
-		// app-wide output subscription keeps a per-session buffer so we can
-		// restore what was shown. Written synchronously here, before the live
-		// output subscription below is wired, so there is neither overlap (the
-		// buffer covers output up to now) nor a gap (the subscription covers
-		// output after now).
-		const replayOutput = getReplayOutput(session.id);
-		if (replayOutput) term.write(replayOutput);
+		const handle = terminalRegistry.attach(session.id, container);
+		const { term } = handle;
+		handleRef.current = handle;
+
 		term.attachCustomKeyEventHandler((event) => {
 			// Shift+Enter: send literal newline so agent TUIs can distinguish it from
 			// plain Enter. xterm maps keyCode 13 to '\r' regardless of shiftKey; we
@@ -281,95 +294,33 @@ export function TerminalPane({
 			term.clear();
 			return false;
 		});
-		// Defer fit() to the next animation frame so xterm finishes its async
-		// renderer init before we trigger a Viewport refresh. With
-		// allowProposedApi enabled, xterm wires up extra decoration machinery
-		// during init; calling fit() synchronously can race that and produce
-		// uncaught "Cannot read properties of undefined (reading 'dimensions')"
-		// from Viewport._innerRefresh. The initial PTY resize is moved into
-		// the same frame so the backend sees the actual cols/rows.
-		const initialFitRafId = requestAnimationFrame(() => {
-			if (termRef.current !== term) return;
-			fitAddon.fit();
-			if (isLive && term.cols > 0 && term.rows > 0) {
-				terminals
-					.resize(session.id, term.cols, term.rows)
-					.catch(() => undefined);
-			}
-		});
 
-		termRef.current = term;
-		fitAddonRef.current = fitAddon;
-
-		// Forward user keystrokes to the PTY backend.
-		const onDataDispose = term.onData((data) => {
-			terminals.sendInput(session.id, data).catch(() => {
-				// session may have exited — ignore
-			});
-		});
 		const onTitleChangeDispose = term.onTitleChange((title) => {
-			onTitleChange?.(title);
+			onTitleChangeRef.current?.(title);
 		});
+		// Titles emitted while parked were recorded by the entry.
+		const lastTitle = handle.lastTitle;
+		if (lastTitle) onTitleChangeRef.current?.(lastTitle);
 
-		// Subscribe to output events, filtered to this session. Coalesce
-		// per-event writes via requestAnimationFrame so xterm/Monaco aren't
-		// thrashed during high-output bursts. Hard-cap the pending buffer at
-		// 256 KiB to bound memory.
-		let pending = "";
-		let rafId: number | null = null;
-		const HARD_CAP_BYTES = 256 * 1024;
-		const drain = () => {
-			if (rafId !== null) {
-				cancelAnimationFrame(rafId);
-				rafId = null;
-			}
-			if (!pending) return;
-			const out = pending;
-			pending = "";
-			term.write(out);
-		};
-		const unsubOutput = terminals.onOutput((event) => {
-			if (event.sessionId !== session.id) return;
-			if (watchRef.current.frozenRef.current) {
-				// R2 freeze (child spec §5): narrow-epoch bytes keep feeding the mirror
-				// and the phone but never repaint the frozen desktop view — they are
-				// captured for the pleat's narrow preview instead.
-				watchRef.current.captureWatchBytes(event.data);
-				return;
-			}
-			pending += event.data;
-			if (pending.length >= HARD_CAP_BYTES) {
-				drain();
-				return;
-			}
-			if (rafId === null) {
-				rafId = requestAnimationFrame(drain);
-			}
-		});
-		unsubOutputRef.current = () => {
-			drain();
-			unsubOutput();
-		};
+		// Font and theme may have changed while the entry was parked.
+		term.options.fontSize = fontSizeRef.current;
+		if (themeRef.current) term.options.theme = themeRef.current;
+
+		if (visibleRef.current) startMeasure(handle);
 
 		return () => {
-			cancelAnimationFrame(initialFitRafId);
-			onDataDispose.dispose();
+			cancelMeasureRef.current?.();
+			cancelMeasureRef.current = null;
+			searchAddonRef.current?.clearDecorations();
 			onTitleChangeDispose.dispose();
 			searchResultsDisposeRef.current?.dispose();
 			searchResultsDisposeRef.current = null;
-			unsubOutputRef.current?.();
-			unsubOutputRef.current = null;
-			term.dispose();
-			termRef.current = null;
-			fitAddonRef.current = null;
 			searchAddonRef.current = null;
+			handleRef.current = null;
+			terminalRegistry.detach(handle);
 		};
-		// Tie the xterm instance lifecycle to session.id only. isLive transitions
-		// (running/idle ↔ exited) must not tear down and rebuild the terminal —
-		// xterm 5.3 schedules Viewport refreshes via setTimeout/RAF that would
-		// then fire against a disposed RenderService. The captured isLive used
-		// for the initial-resize is mount-time; later transitions are handled by
-		// the visibility/ResizeObserver effects below, which runtime-check isLive.
+		// The attach is tied to session.id only; isLive, visibility, font and
+		// theme are read through refs and handled by the effects below.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [session.id]);
 
@@ -377,9 +328,9 @@ export function TerminalPane({
 	// A hidden pane only updates the option; the visibility effect refits on show.
 	useEffect(() => {
 		fontSizeRef.current = fontSize;
-		const term = termRef.current;
-		const fitAddon = fitAddonRef.current;
-		if (!term || !fitAddon) return;
+		const handle = handleRef.current;
+		if (!handle || !terminalRegistry.isCurrent(handle)) return;
+		const { term, fitAddon } = handle;
 		const changed = term.options.fontSize !== fontSize;
 		term.options.fontSize = fontSize;
 		// Test seam: expose the LIVE xterm option read back from the instance
@@ -388,15 +339,18 @@ export function TerminalPane({
 			"data-terminal-font-size",
 			String(term.options.fontSize),
 		);
-		if (changed && visible && isLive) fitAddon.fit();
-	}, [fontSize, visible, isLive]);
+		if (!changed || !visible || !isLive) return;
+		fitAddon.fit();
+		publishGeometry(term);
+		terminals.resize(session.id, term.cols, term.rows).catch(() => undefined);
+	}, [fontSize, visible, isLive, session.id, publishGeometry]);
 
 	// Apply color-theme changes (app palette) without recreating the terminal.
 	useEffect(() => {
 		themeRef.current = theme;
-		const term = termRef.current;
-		if (!term || !theme) return;
-		term.options.theme = theme;
+		const handle = handleRef.current;
+		if (!handle || !theme || !terminalRegistry.isCurrent(handle)) return;
+		handle.term.options.theme = theme;
 	}, [theme]);
 
 	// Log pane visibility changes.
@@ -411,38 +365,20 @@ export function TerminalPane({
 		});
 	}, [visible, session.id]);
 
-	// Save scroll position when the pane is hidden, restore it when shown.
-	//
-	// Why not read viewportY at show-time (the old fitPreservingScroll approach)?
-	// While hidden, the PTY keeps running and xterm auto-scrolls its internal
-	// viewportY to keep the cursor visible. By the time the pane is shown again
-	// the buffer position has already moved to the bottom, so reading it there
-	// restores the wrong place. Capturing it on hide (before any new data shifts
-	// it) and replaying it on show gives the correct user-intended position.
+	// Hide stops measurement; show re-measures. No viewport position is saved
+	// or restored: the buffer's own ydisp is authoritative, and the measured
+	// callback resyncs the DOM from it.
+	const lastVisibleRef = useRef(visible);
 	useEffect(() => {
-		if (!visible) {
-			// Capture the position the user was at before we hide.
-			savedScrollRef.current = termRef.current?.buffer.active.viewportY ?? null;
-			return;
-		}
-
-		if (!isLive) return;
-		const term = termRef.current;
-		const fitAddon = fitAddonRef.current;
-		if (!term || !fitAddon) return;
-
-		fitAddon.fit();
-		terminals.resize(session.id, term.cols, term.rows).catch(() => undefined);
-
-		const saved = savedScrollRef.current;
-		if (saved !== null) {
-			// Clamp to the valid range — baseY is the maximum scrollable offset.
-			const target = Math.min(saved, term.buffer.active.baseY);
-			const delta = target - term.buffer.active.viewportY;
-			if (delta !== 0) term.scrollLines(delta);
-		}
-		savedScrollRef.current = null;
-	}, [isLive, visible, session.id]);
+		if (lastVisibleRef.current === visible) return;
+		lastVisibleRef.current = visible;
+		cancelMeasureRef.current?.();
+		cancelMeasureRef.current = null;
+		if (!visible) return;
+		const handle = handleRef.current;
+		if (!handle || !terminalRegistry.isCurrent(handle)) return;
+		startMeasure(handle);
+	}, [visible, startMeasure]);
 
 	// Auto-focus the xterm instance when this pane becomes the active terminal,
 	// so the user can type immediately without an extra click.
@@ -452,7 +388,7 @@ export function TerminalPane({
 	// Skip if the find bar is open — the find input holds focus in that case.
 	useEffect(() => {
 		if (!focused || !visible || findOpen || suppressAutoFocus) return;
-		termRef.current?.focus();
+		handleRef.current?.term.focus();
 	}, [focusSignal, focused, visible, findOpen, suppressAutoFocus]);
 
 	// Manual refit + scroll-to-bottom, triggered by the slot's refit action.
@@ -462,13 +398,14 @@ export function TerminalPane({
 		if (fitSignalRef.current === fitSignal) return;
 		fitSignalRef.current = fitSignal;
 		if (!visible || !isLive) return;
-		const term = termRef.current;
-		const fitAddon = fitAddonRef.current;
-		if (!term || !fitAddon) return;
+		const handle = handleRef.current;
+		if (!handle || !terminalRegistry.isCurrent(handle)) return;
+		const { term, fitAddon } = handle;
 		fitAddon.fit();
+		publishGeometry(term);
 		terminals.resize(session.id, term.cols, term.rows).catch(() => undefined);
 		term.scrollToBottom();
-	}, [fitSignal, visible, isLive, session.id]);
+	}, [fitSignal, visible, isLive, session.id, publishGeometry]);
 
 	// Resize on container dimension changes via ResizeObserver.
 	useEffect(() => {
@@ -476,18 +413,19 @@ export function TerminalPane({
 		if (!el) return;
 
 		const observer = new ResizeObserver(() => {
-			const term = termRef.current;
-			const fitAddon = fitAddonRef.current;
-			if (!term || !fitAddon) return;
 			// Only fit/resize when the pane is actually visible.
 			if (!visible || !isLive) return;
+			const handle = handleRef.current;
+			if (!handle || !terminalRegistry.isCurrent(handle)) return;
+			const { term, fitAddon } = handle;
 			fitPreservingScroll(term, fitAddon);
+			publishGeometry(term);
 			terminals.resize(session.id, term.cols, term.rows).catch(() => undefined);
 		});
 
 		observer.observe(el);
 		return () => observer.disconnect();
-	}, [isLive, session.id, visible, fitPreservingScroll]);
+	}, [isLive, session.id, visible, fitPreservingScroll, publishGeometry]);
 
 	const runFind = useCallback(
 		(direction: "next" | "prev", queryOverride?: string) => {
@@ -513,7 +451,7 @@ export function TerminalPane({
 		searchAddonRef.current?.clearDecorations();
 		setFindOpen(false);
 		setFindResults({ resultIndex: -1, resultCount: 0 });
-		termRef.current?.focus();
+		handleRef.current?.term.focus();
 	}, []);
 
 	useEffect(() => {

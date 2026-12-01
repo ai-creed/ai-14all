@@ -659,3 +659,101 @@ describe("app-level blur re-assert (resize-on-watch §4 OS window blur — final
 		expect(host.applyWatchResize).not.toHaveBeenCalled();
 	});
 });
+
+describe("wasPhoneOwned (terminal-remount-fidelity §3.5.2)", () => {
+	it("a new watch emits wasPhoneOwned false", () => {
+		const { registry, watchEvents } = watchHarness();
+		registry.setWatchViewport("wt-1", "proc-1", 46, 40);
+		expect(watchEvents.at(0)).toMatchObject({
+			phoneOwned: true,
+			wasPhoneOwned: false,
+		});
+	});
+
+	it("a geometry update within the same watch emits true", async () => {
+		const { registry, watchEvents } = watchHarness();
+		registry.setWatchViewport("wt-1", "proc-1", 46, 40);
+		registry.setWatchViewport("wt-1", "proc-1", 50, 40);
+		await settle(30);
+		expect(watchEvents.at(-1)).toMatchObject({
+			phoneOwned: true,
+			cols: 50,
+			wasPhoneOwned: true,
+		});
+	});
+
+	it("a desktop-reclaim then phone re-assert emits false on the re-assert (reclaim delivered an ended event)", async () => {
+		const { registry, watchEvents } = watchHarness();
+		registry.subscribe("wt-1", "proc-1");
+		registry.setWatchViewport("wt-1", "proc-1", 46, 40);
+		await settle(20);
+		registry.notifyDesktopKeystroke("term-1");
+		expect(watchEvents.at(-1)).toMatchObject({
+			phoneOwned: false,
+			wasPhoneOwned: true,
+		});
+		registry.setWatchViewport("wt-1", "proc-1", 46, 40);
+		await settle(20);
+		expect(watchEvents.at(-1)).toMatchObject({
+			phoneOwned: true,
+			wasPhoneOwned: false,
+		});
+	});
+
+	it("an end emits wasPhoneOwned true", async () => {
+		const { registry, watchEvents } = watchHarness();
+		registry.subscribe("wt-1", "proc-1");
+		registry.setWatchViewport("wt-1", "proc-1", 46, 40);
+		await settle(20);
+		registry.teardown("peer-detach");
+		expect(watchEvents.at(-1)).toMatchObject({
+			phoneOwned: false,
+			wasPhoneOwned: true,
+		});
+	});
+
+	it("a duplicate end (grace fires after reclaim) emits false", async () => {
+		const { registry, watchEvents } = watchHarness();
+		registry.subscribe("wt-1", "proc-1");
+		registry.setWatchViewport("wt-1", "proc-1", 46, 40);
+		await settle(20);
+		registry.notifyDesktopKeystroke("term-1");
+		registry.unsubscribe("wt-1", "proc-1");
+		await settle(60);
+		expect(watchEvents.at(-1)).toMatchObject({
+			phoneOwned: false,
+			wasPhoneOwned: false,
+		});
+	});
+
+	it("tracks ownership per session: ending session A then watching session B gives B false", async () => {
+		const { catalog, registry, watchEvents } = watchHarness();
+		const m2 = new PtyMirror({ cols: 120, rows: 40 });
+		catalog.attachMirrorSource({ getMirror: () => m2, takeMirror: () => m2 });
+		catalog.upsert({
+			worktreeId: "wt-1",
+			agentId: "proc-2",
+			terminalSessionId: "term-2",
+			provider: "codex",
+			label: "codex",
+			live: true,
+			agentDetected: true,
+		});
+		registry.setWatchViewport("wt-1", "proc-1", 46, 40);
+		await settle(20);
+		registry.setWatchViewport("wt-1", "proc-2", 50, 38);
+		const b = watchEvents.filter(
+			(e) => e.terminalSessionId === "term-2" && e.phoneOwned,
+		);
+		expect(b.at(0)).toMatchObject({ wasPhoneOwned: false });
+	});
+
+	it("getWatchState reply carries wasPhoneOwned true", () => {
+		const { registry } = watchHarness();
+		registry.setWatchViewport("wt-1", "proc-1", 46, 40);
+		expect(registry.getWatchState("term-1")).toMatchObject({
+			phoneOwned: true,
+			wasPhoneOwned: true,
+		});
+	});
+});

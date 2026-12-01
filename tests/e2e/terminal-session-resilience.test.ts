@@ -74,14 +74,18 @@ test.describe.serial("Terminal session resilience", () => {
 		).toBeVisible({ timeout: 10_000 });
 
 		const marker = `echo RESILIENCE_MARKER_${Date.now()}`;
-		const textarea = page.locator(".xterm-helper-textarea");
+		const textarea = page.locator(
+			"[data-terminal-session-id] .xterm-helper-textarea",
+		);
 		await textarea.waitFor({ state: "attached" });
 		await textarea.focus();
 		await page.keyboard.type(marker);
 		await page.keyboard.press("Enter");
 
 		await expect(
-			page.locator(".xterm-accessibility-tree").first(),
+			page
+				.locator("[data-terminal-session-id] .xterm-accessibility-tree")
+				.first(),
 		).toContainText("RESILIENCE_MARKER", { timeout: 10_000 });
 
 		await page.reload();
@@ -96,14 +100,18 @@ test.describe.serial("Terminal session resilience", () => {
 		).toBeVisible({ timeout: 15_000 });
 
 		const postReloadMarker = `echo POST_RELOAD_${Date.now()}`;
-		const textareaAfter = page.locator(".xterm-helper-textarea");
+		const textareaAfter = page.locator(
+			"[data-terminal-session-id] .xterm-helper-textarea",
+		);
 		await textareaAfter.waitFor({ state: "attached" });
 		await textareaAfter.focus();
 		await page.keyboard.type(postReloadMarker);
 		await page.keyboard.press("Enter");
 
 		await expect(
-			page.locator(".xterm-accessibility-tree").first(),
+			page
+				.locator("[data-terminal-session-id] .xterm-accessibility-tree")
+				.first(),
 		).toContainText("POST_RELOAD", { timeout: 10_000 });
 
 		await expect

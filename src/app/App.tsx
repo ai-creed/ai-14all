@@ -19,6 +19,7 @@ import { useCollapsedWorkspaces } from "../features/workspace/logic/use-collapse
 import { useExpandedProcesses } from "../features/workspace/logic/use-expanded-processes";
 import {
 	workspaceReducer,
+	worktreeTerminalProcessIds,
 	MAX_FLOATING_SHELLS,
 } from "../features/workspace/logic/workspace-state";
 import { PresetManager } from "../features/terminals/components/PresetManager";
@@ -1237,7 +1238,7 @@ function AppContent() {
 			const removedSession =
 				workspaceStateRef.current.sessionsByWorktreeId[removedWorktreeId];
 			if (!removedSession) continue;
-			for (const processId of removedSession.processSessionIds) {
+			for (const processId of worktreeTerminalProcessIds(removedSession)) {
 				const process =
 					workspaceStateRef.current.processSessionsById[processId];
 				if (!process?.terminalSessionId) continue;
@@ -2016,6 +2017,7 @@ function AppContent() {
 		appWorkspaces,
 		dispatchAppWorkspaces,
 		stopSession,
+		removeSession,
 	});
 
 	// Accumulates the displayed sidebar attention for every worktree during the
