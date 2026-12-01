@@ -1,6 +1,6 @@
 # Memory insights — app memory over time, per-terminal attribution, leak findings, quiet badge
 
-**Date:** 2026-12-02 · **Status:** design approved (2026-12-02), revised after spec review round 1 (mirror dedupe, expected renderer set, suspend/resume, thinning statistics), not yet implemented
+**Date:** 2026-12-02 · **Status:** design approved (2026-12-02), revised after spec review rounds 1–2 (mirror dedupe, expected renderer set, suspend/resume, thinning statistics, persisted trend windows), not yet implemented
 **Prototype (approved 2026-12-02):** `docs/design-specs/2026-12-02-memory-insights-prototype.html`
 **Builds on:** insights capture module (`services/insights/`, `electron/main/services/insights-host.ts`),
 insights dashboard slice 1 (`docs/design-specs/2026-07-28-insights-dashboard-design.md`),
@@ -198,8 +198,31 @@ drawing layer and DOM are excluded and stated as such in the UI.
   - peak values (run picker "peak") use `estMax` / total `max`.
   - Over raw rows the same quantities come straight from samples, so raw and aggregated views agree on
     `first`, `last`, `min` and `max`.
+- **Trend windows (`app.memory.window`).** The trend rules (§7) need ten-minute minima over six
+  **awake** hours, which can span far more than the 24 h raw retention when the machine sleeps. So the
+  worker persists each closed trend window as its own small row, and the fits read only these rows,
+  never raw samples or 30-minute aggregates:
+  - **Window boundaries** are on the awake-uptime axis (§11a.5). A window closes after **10 awake
+    minutes**, or **early** at a suspend or any gap (> 90 s between samples). A closed-early window is
+    kept, flagged `partial`. So the still-open window only ever holds contiguous samples from the last
+    ≤ 10 wall-clock minutes, which raw retention always covers.
+  - **Fields:** `appRunId`, `windowIndex`, `awakeStart` / `awakeEnd` (awake-uptime ms), `tsStart` /
+    `tsEnd` (wall clock), `samples`, `partial`; per process `main` and `renderer` (main-window renderer
+    only): `heapUsedMin`, plus the terminal estimate sum for that process side at the window's last
+    sample (`terminalsEstLast`, for the `heap-trend` terminal-growth guard); and `notAttributedMin`
+    (measured main + main-window renderer minus all terminal estimates, the `unattributed-growth`
+    series). Renderer fields are null for a window whose renderer part was stale throughout.
+  - Ids and numbers only. Deterministic `eventId` (run + `windowIndex`), so a re-close after a restart
+    is idempotent.
+  - **Never thinned.** Kept with the 365-day retention (at most 144 rows per awake day).
+  - The fit for both rules uses the current run's windows whose `awakeEnd` lies within the last
+    **6 awake hours**, plotted at each window's awake midpoint. Missing windows (non-suspend gaps)
+    stay missing; the minimum window count before a fit is allowed is a `memory-rules.ts` threshold.
+- **Suspension intervals:** `app.memory.suspend` / `app.memory.resume` observations (§11a.5) are
+  never thinned either, so the awake-uptime mapping for any run can be rebuilt at any time.
 - **Retention:** existing 365-day `pruneRetention`; no change.
-- **Rough volume:** 2 880 raw rows per day of uptime (pruned after 24 h) plus 48 aggregates per day.
+- **Rough volume:** 2 880 raw rows per day of uptime (pruned after 24 h) plus 48 aggregates and at most
+  144 trend windows per day.
 
 ## 7. Findings (the rules)
 
@@ -212,8 +235,8 @@ The worker evaluates the rules after each inserted sample. Each finding has:
 |---|---|---|
 | `orphan-terminal` | A renderer registry entry or main mirror exists for a session that is removed from workspace state (renderer) or no longer live in `TerminalService` and not adopted by the XBP catalog (main), on **3 consecutive samples** | critical |
 | `count-mismatch` | The set of renderer registry entry ids ≠ `expectedTerminalSessionIds` (§5), or the set of main mirror `sessionId`s ≠ the expected main population (§5, the **union** of live and catalog-held ids, never their sum), for **10 consecutive minutes**, and not explained by an orphan finding. Compared as **sets**, so evidence names the missing and extra ids. A main side with two mirror records for one id is also a mismatch | warning |
-| `heap-trend` (main and renderer separately) | Over the last **6 h**, take the **minimum `heapUsed` per 10-min window** (a post-GC proxy; GC cannot be forced in production). A least-squares slope **> 2 MB/h** with **r² ≥ 0.8**, while the terminal estimates for that process grew **< 25 %** of the heap growth | warning |
-| `unattributed-growth` | Measured total minus all terminal estimates grows **> 50 MB/h** (same windowed-minimum + fit method) over 6 h | warning |
+| `heap-trend` (main and renderer separately) | Over the last **6 awake hours**, take the **minimum `heapUsed` per 10-min window** (from persisted trend windows, §6) (a post-GC proxy; GC cannot be forced in production). A least-squares slope **> 2 MB/h** with **r² ≥ 0.8**, while the terminal estimates for that process grew **< 25 %** of the heap growth | warning |
+| `unattributed-growth` | Measured total minus all terminal estimates grows **> 50 MB/h** (same persisted windowed-minimum + fit method) over 6 awake hours | warning |
 | `above-typical` | Total (measured + approximate) above the **p75 + 15 %** of the last 10 completed runs at the same uptime bucket (1 h buckets) for **30 min**. Requires **≥ 3** prior runs that reached that uptime | notice |
 | `absolute-ceiling` | Total ≥ **3 GB** for 5 min | warning |
 
@@ -337,6 +360,13 @@ Must pass the ai-14all-ux-design conformance checklist in dark, light, warm and 
     - **sleep/resume:** a run with open findings, then a one-hour suspend, then resumed samples with
       the same `appRunId`, stays one continuous run. Its findings stay open (not resolved by the
       sleep), streaks restart after the gap, and the heap-trend slope over awake uptime is unchanged;
+    - **long suspension → thinning → worker restart:** five sampled awake hours, a 30-hour suspend,
+      then one sampled awake hour, with hourly thinning run across the sleep (so all pre-sleep raw
+      samples are aggregated and deleted), then a worker restart. The rebuilt `heap-trend` and
+      `unattributed-growth` fits use all 36 trend windows and produce the same slope, r², and
+      finding state (open/not open, no duplicate `open` line) as an uninterrupted worker fed the
+      same samples. A companion case shows the fit distinguishes window minima that 30-minute
+      aggregates cannot (`[100,103],[101,104],[102,105]` vs `[100,101],[102,103],[104,105]`);
     - **crash inference:** a run without `run-end` ends (crashed) only when a newer `appRunId`
       arrives;
     - **resize within a bucket:** samples of 10 000 × 80 and then 4 000 × 200 for one terminal in one
@@ -401,17 +431,29 @@ Must pass the ai-14all-ux-design conformance checklist in dark, light, warm and 
      - for `heap-trend` and `unattributed-growth`, the fit's time axis is **awake uptime** (wall time
        minus suspended intervals), so sleep does not flatten or steepen the slope. The 6-hour window is
        measured in awake uptime. Gaps that are not suspensions stay on the axis as missing windows.
+     - closes the current trend window early (§6), so no trend window ever straddles a gap.
    - At run end, all of that run's open findings resolve.
    - **`above-typical` baseline:** uptime buckets use awake uptime. Suspended time counts as neither
      uptime nor a gap. Runs whose **non-suspended** sampling gaps cover more than 10 % of their awake
      uptime are left out of the baseline. Crashed runs count up to their last sample. Open runs other
      than the current one are not "completed" and are excluded.
 6. **Rule state survives worker restarts.**
-   - On start, the worker rebuilds rule state from the database: open findings from
-     `memory_findings`, plus the last 6 h of raw samples (raw samples are kept 24 h, so the history is
-     present).
+   - On start, the worker rebuilds rule state for the current (latest open) run from the database,
+     using only sources that are never thinned while they are needed:
+     - open findings from `memory_findings`;
+     - the run's suspend/resume observations, which rebuild the awake-uptime mapping;
+     - the run's persisted trend windows (§6) covering the last 6 awake hours, however much wall time
+       that spans. These feed `heap-trend` and `unattributed-growth` exactly as the uninterrupted worker
+       would have;
+     - raw samples since the last closed trend window, which reopen the in-progress window (always
+       ≤ 10 wall-clock minutes, so within raw retention);
+     - raw samples from the last **60 min** of the run, from which the duration streaks
+       (`orphan-terminal`, `count-mismatch`, `above-typical`, `absolute-ceiling`) and each open
+       finding's 30-minute false-condition timer are recomputed, honouring gap resets. No streak or
+       timer needs more than 30 min of history, and a gap resets them anyway, so older raw data is
+       never required.
    - A finding already open is never re-logged as `open`.
-   - The `count-mismatch` and `orphan` streaks are recomputed from those samples.
+   - Rule evaluation never reads 30-minute aggregates; they serve only the dashboard.
 7. **Badge click.** It opens the overlay in the main window on the memory tab. If the detached window
    is open, it focuses that window and switches it to the memory tab, which needs a `view` argument on
    the focus path in `insights-window.ts`.
