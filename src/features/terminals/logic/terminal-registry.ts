@@ -2,8 +2,20 @@ import { Terminal } from "xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "xterm-addon-search";
 import { TERMINAL_SCROLLBACK_ROWS } from "../../../../shared/constants/terminal-geometry";
+import type { TerminalWatchStateEvent } from "../../../../shared/contracts/events";
 import { terminals } from "../../../lib/desktop-client";
 import { logRendererShellEvent } from "./shell-event-logger";
+import {
+	applyWatchEvent,
+	captureBytes,
+	dismissPleat as dismissWatchPleat,
+	resolveBaseline,
+	routePending,
+	type PendingItem,
+	type PhoneWatchChipState,
+	type PhoneWatchPleatState,
+	type SessionWatch,
+} from "./watch-routing";
 import { whenMeasured, type FrameScheduler } from "./when-measured";
 
 export const PARKING_HOST_ATTR = "data-terminal-parking-host";
@@ -34,6 +46,13 @@ export type TerminalRegistryDeps = {
 	log(event: string, data: Record<string, unknown>): void;
 	/** Publish `window.__ai14allTerminalRegistry` when `window.__ai14allE2eTerminalDebug === true`. */
 	publishE2eSeam?: boolean;
+	/** Clock for pleat close times; defaults to `Date.now`. */
+	now?: () => number;
+};
+
+export type WatchView = {
+	chip: PhoneWatchChipState | null;
+	pleat: PhoneWatchPleatState | null;
 };
 
 export type TerminalDebugEntry = {
@@ -57,6 +76,11 @@ export type TerminalRegistry = {
 	has(sessionId: string): boolean;
 	debugEntries(): TerminalDebugEntry[];
 	setAttachHold(on: boolean): void;
+	/** Stable reference until the session's chip or pleat changes. */
+	getWatch(sessionId: string): WatchView;
+	subscribeWatch(sessionId: string, listener: () => void): () => void;
+	readPleatBytes(sessionId: string): string;
+	dismissPleat(sessionId: string): void;
 };
 
 type Measurement = { start(): void; cancel(): void };
@@ -79,7 +103,13 @@ type TerminalEntry = {
 	writtenChars: number;
 	attachedEver: boolean;
 	measuredEver: boolean;
+	/** False until the first live watch event or the seed settles (§3.5.2). */
+	watchResolved: boolean;
+	/** Output chunks and this session's live events, in arrival order, while unresolved. */
+	watchQueue: PendingItem[];
 };
+
+const EMPTY_WATCH_VIEW: WatchView = { chip: null, pleat: null };
 
 type E2eWindow = Window & {
 	__ai14allE2eTerminalDebug?: boolean;
@@ -97,6 +127,19 @@ export function createTerminalRegistry(
 	let parkingHost: HTMLElement | null = null;
 	let attachHold = false;
 	let heldQueue: Array<{ entry: TerminalEntry; token: symbol }> = [];
+	const now = deps.now ?? Date.now;
+	const watchMap = new Map<string, SessionWatch>();
+	const watchViews = new Map<string, WatchView>();
+	const watchListeners = new Map<string, Set<() => void>>();
+	let watchSubscribed = false;
+
+	const setWatch = (sessionId: string, next: SessionWatch) => {
+		watchMap.set(sessionId, next);
+		const view = watchViews.get(sessionId);
+		if (view && view.chip === next.chip && view.pleat === next.pleat) return;
+		watchViews.set(sessionId, { chip: next.chip, pleat: next.pleat });
+		for (const listener of watchListeners.get(sessionId) ?? []) listener();
+	};
 
 	const ensureParkingHost = (): HTMLElement => {
 		if (parkingHost) return parkingHost;
@@ -138,6 +181,7 @@ export function createTerminalRegistry(
 			entry.rafId = null;
 		}
 		entry.pending = "";
+		entry.watchQueue = [];
 		cancelMeasurements(entry);
 		entries.delete(entry.sessionId);
 		entry.term.dispose();
@@ -153,6 +197,70 @@ export function createTerminalRegistry(
 		entry.pending = "";
 		entry.writtenChars += out.length;
 		entry.term.write(out);
+	};
+
+	const enqueueOutput = (entry: TerminalEntry, data: string) => {
+		entry.pending += data;
+		if (entry.pending.length >= HARD_CAP_BYTES) {
+			drain(entry);
+			return;
+		}
+		if (entry.rafId === null) {
+			entry.rafId = deps.frames.request(() => {
+				entry.rafId = null;
+				drain(entry);
+			});
+		}
+	};
+
+	/** Routes one chunk by the ownership in effect now, before any coalescing. */
+	const routeOutput = (entry: TerminalEntry, data: string) => {
+		const watch = watchMap.get(entry.sessionId);
+		if (watch?.owned) setWatch(entry.sessionId, captureBytes(watch, data));
+		else enqueueOutput(entry, data);
+	};
+
+	const resolveWatch = (entry: TerminalEntry, baseline: SessionWatch) => {
+		entry.watchResolved = true;
+		const queue = entry.watchQueue;
+		entry.watchQueue = [];
+		let state = baseline;
+		for (const item of routePending(queue, baseline.owned)) {
+			if (item.kind === "write") enqueueOutput(entry, item.data);
+			else if (item.kind === "capture") state = captureBytes(state, item.data);
+			else state = applyWatchEvent(state, item.ev, now());
+		}
+		setWatch(entry.sessionId, state);
+	};
+
+	const onWatchEvent = (ev: TerminalWatchStateEvent) => {
+		const sessionId = ev.sessionId;
+		if (released.has(sessionId)) return;
+		const entry = entries.get(sessionId);
+		if (entry && !entry.watchResolved) {
+			entry.watchQueue.push({ kind: "event", ev });
+			resolveWatch(entry, resolveBaseline({ kind: "event", ev }, now()));
+			return;
+		}
+		const current = watchMap.get(sessionId);
+		if (current && ev.wasPhoneOwned !== current.owned) {
+			deps.log("terminal-watch-seed-inconsistent", {
+				terminalSessionId: sessionId,
+				wasPhoneOwned: ev.wasPhoneOwned,
+				owned: current.owned,
+			});
+		}
+		const base = current ?? resolveBaseline({ kind: "event", ev }, now());
+		setWatch(sessionId, applyWatchEvent(base, ev, now()));
+	};
+
+	const requestWatchSeed = (entry: TerminalEntry) => {
+		const onSeed = (seed: TerminalWatchStateEvent | null) => {
+			// A seed settling after a live event resolved the entry is stale.
+			if (entry.disposed || entry.watchResolved) return;
+			resolveWatch(entry, resolveBaseline({ kind: "seed", seed }, now()));
+		};
+		deps.client.getWatchState(entry.sessionId).then(onSeed, () => onSeed(null));
 	};
 
 	const createEntry = (
@@ -178,6 +286,8 @@ export function createTerminalRegistry(
 			writtenChars: 0,
 			attachedEver: false,
 			measuredEver: false,
+			watchResolved: watchMap.has(sessionId),
+			watchQueue: [],
 		};
 		term.open(host);
 		term.onData((data) => {
@@ -189,6 +299,7 @@ export function createTerminalRegistry(
 			entry.lastTitle = title;
 		});
 		entries.set(sessionId, entry);
+		if (!entry.watchResolved) requestWatchSeed(entry);
 		return entry;
 	};
 
@@ -293,22 +404,19 @@ export function createTerminalRegistry(
 	const registry: TerminalRegistry = {
 		start() {
 			ensureParkingHost();
+			if (watchSubscribed) return;
+			watchSubscribed = true;
+			deps.client.onWatchState(onWatchEvent);
 		},
 
 		write(sessionId, data) {
 			if (released.has(sessionId)) return;
 			const entry = entries.get(sessionId) ?? createEntry(sessionId, "write");
-			entry.pending += data;
-			if (entry.pending.length >= HARD_CAP_BYTES) {
-				drain(entry);
+			if (!entry.watchResolved) {
+				entry.watchQueue.push({ kind: "output", data });
 				return;
 			}
-			if (entry.rafId === null) {
-				entry.rafId = deps.frames.request(() => {
-					entry.rafId = null;
-					drain(entry);
-				});
-			}
+			routeOutput(entry, data);
 		},
 
 		flush(sessionId) {
@@ -356,6 +464,10 @@ export function createTerminalRegistry(
 
 		release(sessionId) {
 			released.add(sessionId);
+			watchMap.delete(sessionId);
+			if (watchViews.delete(sessionId)) {
+				for (const listener of watchListeners.get(sessionId) ?? []) listener();
+			}
 			const entry = entries.get(sessionId);
 			if (!entry || entry.attachedTo !== null) return;
 			disposeEntry(entry);
@@ -389,6 +501,32 @@ export function createTerminalRegistry(
 				if (entry.disposed || entry.attachedTo !== token) continue;
 				completeAttach(entry);
 			}
+		},
+
+		getWatch(sessionId) {
+			return watchViews.get(sessionId) ?? EMPTY_WATCH_VIEW;
+		},
+
+		subscribeWatch(sessionId, listener) {
+			let listeners = watchListeners.get(sessionId);
+			if (!listeners) {
+				listeners = new Set();
+				watchListeners.set(sessionId, listeners);
+			}
+			listeners.add(listener);
+			return () => {
+				listeners.delete(listener);
+				if (listeners.size === 0) watchListeners.delete(sessionId);
+			};
+		},
+
+		readPleatBytes(sessionId) {
+			return watchMap.get(sessionId)?.bytes ?? "";
+		},
+
+		dismissPleat(sessionId) {
+			const watch = watchMap.get(sessionId);
+			if (watch) setWatch(sessionId, dismissWatchPleat(watch));
 		},
 	};
 

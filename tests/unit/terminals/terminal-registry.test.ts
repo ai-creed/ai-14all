@@ -27,6 +27,7 @@ import {
 } from "../../../src/features/terminals/logic/terminal-registry";
 import { MEASURE_FRAME_BUDGET } from "../../../src/features/terminals/logic/when-measured";
 import { makeManualFrames, type ManualFrames } from "./helpers/manual-frames";
+import type { TerminalWatchStateEvent } from "../../../shared/contracts/events";
 
 type Geometry = { cols: number; rows: number; scrollback: number };
 
@@ -82,9 +83,21 @@ function makeRef(geom: Geometry): Terminal {
 	return term;
 }
 
+/**
+ * A seed that settles synchronously inside `.then`, so suites that do not
+ * exercise the watch protocol see entries resolve (not owned) at creation.
+ */
+const settledNullSeed = () => ({
+	then(onSettled: (seed: null) => void) {
+		onSettled(null);
+	},
+});
+
 function setup(
 	geom: Geometry = SMALL,
-	extra: Partial<Pick<TerminalRegistryDeps, "publishE2eSeam">> = {},
+	extra: Partial<
+		Pick<TerminalRegistryDeps, "publishE2eSeam" | "client" | "now">
+	> = {},
 ) {
 	const frames: ManualFrames = makeManualFrames();
 	const terms: Terminal[] = [];
@@ -101,7 +114,7 @@ function setup(
 	const client = {
 		sendInput: vi.fn(() => Promise.resolve()),
 		onWatchState: vi.fn(() => () => {}),
-		getWatchState: vi.fn(),
+		getWatchState: vi.fn(settledNullSeed),
 	} as unknown as TerminalRegistryDeps["client"] & {
 		sendInput: ReturnType<typeof vi.fn>;
 	};
@@ -836,5 +849,308 @@ describe("terminal registry: e2e seam", () => {
 		expect(
 			(window as unknown as Record<string, unknown>).__ai14allTerminalRegistry,
 		).toBeUndefined();
+	});
+});
+
+describe("terminal registry: watch", () => {
+	const WATCH_NOW = 9999;
+
+	const owned = (
+		over?: Partial<TerminalWatchStateEvent>,
+	): TerminalWatchStateEvent => ({
+		sessionId: ID,
+		phoneOwned: true,
+		wasPhoneOwned: false,
+		cols: 46,
+		rows: 58,
+		provider: "claude",
+		label: "claude",
+		since: 1000,
+		...over,
+	});
+	const ended = (
+		over?: Partial<TerminalWatchStateEvent>,
+	): TerminalWatchStateEvent =>
+		owned({
+			phoneOwned: false,
+			wasPhoneOwned: true,
+			cols: null,
+			rows: null,
+			...over,
+		});
+
+	/** Fake client whose `getWatchState` returns a deferred the test settles by hand. */
+	function setupWatch() {
+		const listeners = new Set<(ev: TerminalWatchStateEvent) => void>();
+		const seeds = new Map<
+			string,
+			{
+				promise: Promise<TerminalWatchStateEvent | null>;
+				resolve(seed: TerminalWatchStateEvent | null): void;
+			}
+		>();
+		const client = {
+			sendInput: vi.fn(() => Promise.resolve()),
+			onWatchState: vi.fn((l: (ev: TerminalWatchStateEvent) => void) => {
+				listeners.add(l);
+				return () => listeners.delete(l);
+			}),
+			getWatchState: vi.fn((sessionId: string) => {
+				let resolve: (seed: TerminalWatchStateEvent | null) => void = () => {};
+				const promise = new Promise<TerminalWatchStateEvent | null>((r) => {
+					resolve = r;
+				});
+				seeds.set(sessionId, { promise, resolve });
+				return promise;
+			}),
+		};
+		const h = setup(SMALL, {
+			client: client as unknown as TerminalRegistryDeps["client"],
+			now: () => WATCH_NOW,
+		});
+		h.registry.start();
+		return {
+			...h,
+			client,
+			emit(ev: TerminalWatchStateEvent) {
+				for (const l of [...listeners]) l(ev);
+			},
+			async settleSeed(seed: TerminalWatchStateEvent | null, id = ID) {
+				const deferred = seeds.get(id);
+				if (!deferred) throw new Error(`no seed requested for ${id}`);
+				deferred.resolve(seed);
+				await deferred.promise;
+				await Promise.resolve();
+			},
+		};
+	}
+
+	function allText(term: Terminal): string {
+		const buffer = term.buffer.active;
+		const lines: string[] = [];
+		for (let y = 0; y < buffer.length; y++) lines.push(lineText(term, y));
+		return lines.join("\n");
+	}
+
+	function writtenData(spy: MockInstance<Terminal["write"]>): string {
+		return spy.mock.calls.map((c) => String(c[0])).join("");
+	}
+
+	it("start() installs exactly one watch subscription", () => {
+		const w = setupWatch();
+		w.registry.start();
+		expect(w.client.onWatchState).toHaveBeenCalledTimes(1);
+	});
+
+	it("A end-to-end: WIDE written, NARROW captured, stale false seed ignored", async () => {
+		const w = setupWatch();
+		w.registry.write(ID, "WIDE");
+		expect(w.client.getWatchState).toHaveBeenCalledWith(ID);
+		w.emit(owned());
+		w.registry.write(ID, "NARROW");
+		await w.settleSeed(null);
+		await w.registry.flush(ID);
+		const term = w.terms[0]!;
+		expect(allText(term)).toContain("WIDE");
+		expect(writtenData(w.writeSpies[0]!)).not.toContain("NARROW");
+		expect(w.registry.readPleatBytes(ID)).toBe("NARROW");
+		expect(w.registry.getWatch(ID).chip).toMatchObject({ since: 1000 });
+	});
+
+	it('C end-to-end: readPleatBytes(id) === "N0N1" and the terminal received neither chunk', async () => {
+		const w = setupWatch();
+		w.registry.write(ID, "N0");
+		w.emit(owned({ wasPhoneOwned: true }));
+		w.registry.write(ID, "N1");
+		await w.settleSeed(owned());
+		await w.registry.flush(ID);
+		expect(w.registry.readPleatBytes(ID)).toBe("N0N1");
+		const written = writtenData(w.writeSpies[0]!);
+		expect(written).not.toContain("N0");
+		expect(written).not.toContain("N1");
+	});
+
+	it("first-ended-event end-to-end: write N0, live ended(was true), write WIDE, seed settles last", async () => {
+		const w = setupWatch();
+		w.registry.write(ID, "N0");
+		w.emit(ended());
+		w.registry.write(ID, "WIDE");
+		await w.settleSeed(owned());
+		await w.registry.flush(ID);
+		expect(w.registry.readPleatBytes(ID)).toBe("N0");
+		const view = w.registry.getWatch(ID);
+		expect(view.pleat?.to).not.toBeNull();
+		expect(view.pleat?.to).not.toBeUndefined();
+		expect(view.chip).toBeNull();
+		const term = w.terms[0]!;
+		expect(allText(term)).toContain("WIDE");
+		expect(allText(term)).not.toContain("N0");
+		expect(writtenData(w.writeSpies[0]!)).not.toContain("N0");
+	});
+
+	it("B end-to-end", async () => {
+		const w = setupWatch();
+		w.registry.attach(ID, newContainer());
+		w.emit(owned());
+		w.registry.write(ID, "NARROW");
+		w.emit(ended());
+		w.registry.write(ID, "WIDE2");
+		await w.settleSeed(owned());
+		await w.registry.flush(ID);
+		const term = w.terms[0]!;
+		expect(allText(term)).toContain("WIDE2");
+		expect(writtenData(w.writeSpies[0]!)).not.toContain("NARROW");
+		expect(w.registry.readPleatBytes(ID)).toBe("NARROW");
+		expect(w.registry.getWatch(ID).chip).toBeNull();
+	});
+
+	it("D seed-first owned captures queued output", async () => {
+		const w = setupWatch();
+		w.registry.write(ID, "X");
+		await w.settleSeed(owned());
+		await w.registry.flush(ID);
+		expect(w.registry.readPleatBytes(ID)).toBe("X");
+		expect(writtenData(w.writeSpies[0]!)).not.toContain("X");
+		expect(w.registry.getWatch(ID).chip).toMatchObject({ since: 1000 });
+	});
+
+	it("D seed null writes queued output", async () => {
+		const w = setupWatch();
+		w.registry.write(ID, "X");
+		expect(w.writeSpies[0]).not.toHaveBeenCalled();
+		await w.settleSeed(null);
+		await w.registry.flush(ID);
+		expect(allText(w.terms[0]!)).toContain("X");
+		expect(w.registry.readPleatBytes(ID)).toBe("");
+	});
+
+	it("E contradiction after resolution logs terminal-watch-seed-inconsistent", async () => {
+		const w = setupWatch();
+		w.registry.write(ID, "X");
+		await w.settleSeed(null);
+		expect(w.log).not.toHaveBeenCalledWith(
+			"terminal-watch-seed-inconsistent",
+			expect.anything(),
+		);
+		w.emit(owned({ wasPhoneOwned: true }));
+		expect(w.log).toHaveBeenCalledWith(
+			"terminal-watch-seed-inconsistent",
+			expect.objectContaining({ terminalSessionId: ID }),
+		);
+		// Still applied.
+		expect(w.registry.getWatch(ID).chip).toMatchObject({ since: 1000 });
+	});
+
+	it("an event before the entry exists resolves it at creation: getWatchState not called, nothing queued", () => {
+		const w = setupWatch();
+		w.emit(owned());
+		w.registry.write(ID, "X");
+		expect(w.client.getWatchState).not.toHaveBeenCalled();
+		expect(w.registry.readPleatBytes(ID)).toBe("X");
+		expect(w.writeSpies[0]).not.toHaveBeenCalled();
+	});
+
+	it("F6: wide content, watch start, narrow content, detach + attach → terminal lines show only wide content; pleat bytes contain narrow; watch end → later output written", async () => {
+		const w = setupWatch();
+		const first = w.registry.attach(ID, newContainer());
+		await w.settleSeed(null);
+		w.registry.write(ID, "WIDE");
+		await w.registry.flush(ID);
+		w.emit(owned());
+		w.registry.write(ID, "NARROW");
+		w.registry.detach(first);
+		const second = w.registry.attach(ID, newContainer());
+		await w.registry.flush(ID);
+		expect(second.term).toBe(first.term);
+		expect(allText(second.term)).toContain("WIDE");
+		expect(allText(second.term)).not.toContain("NARROW");
+		expect(w.registry.readPleatBytes(ID)).toContain("NARROW");
+		expect(w.registry.getWatch(ID).chip).not.toBeNull();
+
+		w.emit(ended());
+		w.registry.write(ID, "LATER");
+		await w.registry.flush(ID);
+		expect(allText(second.term)).toContain("LATER");
+		expect(w.registry.readPleatBytes(ID)).toBe("NARROW");
+	});
+
+	it("watch starting while parked diverts bytes", async () => {
+		const w = setupWatch();
+		w.registry.write(ID, "W");
+		await w.settleSeed(null);
+		w.emit(owned());
+		w.registry.write(ID, "N");
+		await w.registry.flush(ID);
+		const term = w.terms[0]!;
+		expect(isParked(term)).toBe(true);
+		expect(allText(term)).toContain("W");
+		expect(writtenData(w.writeSpies[0]!)).not.toContain("N");
+		expect(w.registry.readPleatBytes(ID)).toBe("N");
+	});
+
+	it("events for another session do not touch this session's watch", async () => {
+		const w = setupWatch();
+		w.registry.write(ID, "X");
+		await w.settleSeed(null);
+		w.emit(owned({ sessionId: "other" }));
+		expect(w.registry.getWatch(ID).chip).toBeNull();
+		expect(w.registry.getWatch("other").chip).not.toBeNull();
+	});
+
+	it("getWatch is referentially stable until chip/pleat change; subscribers are notified", async () => {
+		const w = setupWatch();
+		const listener = vi.fn();
+		const unsubscribe = w.registry.subscribeWatch(ID, listener);
+		const before = w.registry.getWatch(ID);
+		expect(w.registry.getWatch(ID)).toBe(before);
+		expect(before).toEqual({ chip: null, pleat: null });
+
+		w.emit(owned());
+		expect(listener).toHaveBeenCalled();
+		const during = w.registry.getWatch(ID);
+		expect(during).not.toBe(before);
+		expect(w.registry.getWatch(ID)).toBe(during);
+
+		w.registry.write(ID, "N");
+		expect(w.registry.getWatch(ID)).toBe(during);
+
+		listener.mockClear();
+		w.registry.dismissPleat(ID);
+		expect(listener).toHaveBeenCalled();
+		expect(w.registry.getWatch(ID).pleat).toBeNull();
+		expect(w.registry.readPleatBytes(ID)).toBe("");
+
+		unsubscribe();
+		listener.mockClear();
+		w.emit(ended());
+		expect(listener).not.toHaveBeenCalled();
+	});
+
+	it("release drops the session's watch state, notifies, and ignores later events", async () => {
+		const w = setupWatch();
+		w.registry.write(ID, "X");
+		await w.settleSeed(null);
+		w.emit(owned());
+		w.registry.write(ID, "N");
+		const listener = vi.fn();
+		w.registry.subscribeWatch(ID, listener);
+		w.registry.release(ID);
+		expect(listener).toHaveBeenCalledTimes(1);
+		expect(w.registry.getWatch(ID)).toEqual({ chip: null, pleat: null });
+		expect(w.registry.readPleatBytes(ID)).toBe("");
+		w.emit(owned({ since: 2000 }));
+		expect(w.registry.getWatch(ID).chip).toBeNull();
+	});
+
+	it("a seed that rejects resolves as not owned", async () => {
+		const w = setupWatch();
+		w.client.getWatchState.mockImplementationOnce(() =>
+			Promise.reject(new Error("ipc down")),
+		);
+		w.registry.write(ID, "X");
+		await Promise.resolve();
+		await Promise.resolve();
+		await w.registry.flush(ID);
+		expect(allText(w.terms[0]!)).toContain("X");
 	});
 });
