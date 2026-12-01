@@ -167,7 +167,7 @@ describe("useTerminalRuntime registry feed", () => {
 	it("error of a slotted process does not release", async () => {
 		const { terminals } = await import("../../../src/lib/desktop-client");
 		let onError: ((e: { sessionId: string }) => void) | undefined;
-		vi.mocked(terminals.onError).mockImplementation((cb) => {
+		vi.mocked(terminals.onError).mockImplementationOnce((cb) => {
 			onError = cb as typeof onError;
 			return vi.fn();
 		});

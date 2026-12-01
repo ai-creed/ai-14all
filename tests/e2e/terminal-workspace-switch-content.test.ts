@@ -784,33 +784,37 @@ test("scrolled-up viewport survives a remount into a differently sized slot", as
 	const smaller = { width: size.width - 120, height: size.height - 90 };
 	const original = await paneGeometry();
 
-	// Reference: the same resize applied to the mounted, visible pane. Reflow of
-	// the wrapped lines above can move the top line; whatever it does is the
-	// expectation for the remount.
-	await setWindowSize(smaller.width, smaller.height);
-	await expect.poll(paneGeometry, { timeout: 10_000 }).not.toEqual(original);
-	await page.waitForTimeout(300);
-	const reference = await topLine(s1);
-	await setWindowSize(size.width, size.height);
-	await expect.poll(paneGeometry, { timeout: 10_000 }).toEqual(original);
-	await expect.poll(() => topLine(s1), { timeout: 5_000 }).toBe(recorded);
+	// Restore the window even on failure so later serial tests see full size.
+	try {
+		// Reference: the same resize applied to the mounted, visible pane. Reflow of
+		// the wrapped lines above can move the top line; whatever it does is the
+		// expectation for the remount.
+		await setWindowSize(smaller.width, smaller.height);
+		await expect.poll(paneGeometry, { timeout: 10_000 }).not.toEqual(original);
+		await page.waitForTimeout(300);
+		const reference = await topLine(s1);
+		await setWindowSize(size.width, size.height);
+		await expect.poll(paneGeometry, { timeout: 10_000 }).toEqual(original);
+		await expect.poll(() => topLine(s1), { timeout: 5_000 }).toBe(recorded);
 
-	// Remount: change the slot size while main's panes are unmounted.
-	await sessionRoundTrip(() => setWindowSize(smaller.width, smaller.height));
-	await expect(paneFor(s1)).toBeVisible({ timeout: 10_000 });
-	await expect.poll(paneGeometry, { timeout: 10_000 }).not.toEqual(original);
-	await page.waitForTimeout(300);
+		// Remount: change the slot size while main's panes are unmounted.
+		await sessionRoundTrip(() => setWindowSize(smaller.width, smaller.height));
+		await expect(paneFor(s1)).toBeVisible({ timeout: 10_000 });
+		await expect.poll(paneGeometry, { timeout: 10_000 }).not.toEqual(original);
+		await page.waitForTimeout(300);
 
-	// Same top line as the mounted reference, i.e. not jumped to the bottom.
-	expect(await topLine(s1)).toBe(reference);
-	const referenceN = lineNumber(reference)!;
-	expect(referenceN).toBeLessThan(bottomTop - 5);
-	// The wheel still moves one line from there.
-	await wheelOverPane(s1, rowHeight);
-	await expect
-		.poll(async () => lineNumber(await topLine(s1)), { timeout: 5_000 })
-		.toBe(referenceN + 1);
-	await setWindowSize(size.width, size.height);
+		// Same top line as the mounted reference, i.e. not jumped to the bottom.
+		expect(await topLine(s1)).toBe(reference);
+		const referenceN = lineNumber(reference)!;
+		expect(referenceN).toBeLessThan(bottomTop - 5);
+		// The wheel still moves one line from there.
+		await wheelOverPane(s1, rowHeight);
+		await expect
+			.poll(async () => lineNumber(await topLine(s1)), { timeout: 5_000 })
+			.toBe(referenceN + 1);
+	} finally {
+		await setWindowSize(size.width, size.height);
+	}
 });
 
 test("inline output over 256 KiB keeps its earliest lines after a round-trip", async () => {
