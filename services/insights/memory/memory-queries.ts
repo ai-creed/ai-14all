@@ -189,16 +189,6 @@ function scanRuns(db: Database.Database, runId: string | null): RunScan[] {
 	return [...byRun].map(([id, rows]) => scanRun(id, rows));
 }
 
-function runEnds(scans: RunScan[]): Map<string, RunEnd> {
-	return runEndsFor(
-		scans.map((s) => ({
-			appRunId: s.appRunId,
-			firstTs: s.firstTs,
-			hasRunEnd: s.runEndTs !== null,
-		})),
-	);
-}
-
 function findingCounts(
 	db: Database.Database,
 ): Map<string, MemoryRunSummary["findings"]> {
@@ -225,6 +215,178 @@ function findingCounts(
 	return out;
 }
 
+interface RunSummaryScan {
+	appRunId: string;
+	firstTs: number;
+	lastSampleTs: number | null;
+	runEndTs: number | null;
+	awakeMs: number;
+	peakTotal: number;
+}
+
+type TypicalWindow = RunWindows["windows"][number];
+
+interface CachedRun {
+	/** Row count and ts span of the run's memory rows when this entry was built. */
+	key: string;
+	summary: RunSummaryScan;
+	windows: TypicalWindow[] | null;
+}
+
+/**
+ * Worker-lifetime cache of per-run summaries, keyed by run and invalidated
+ * when the run's memory rows change (count or ts span). A summary is a pure
+ * function of the run's own rows, so an ended run is read once.
+ */
+const runCache = new WeakMap<Database.Database, Map<string, CachedRun>>();
+
+function readRunKeys(db: Database.Database) {
+	const kinds = MEMORY_KINDS.map(() => "?").join(",");
+	return db
+		.prepare(
+			`SELECT app_run_id AS appRunId, COUNT(*) AS n, MIN(event_ts) AS minTs,
+				MAX(event_ts) AS maxTs, SUM(kind = 'app.memory') AS raw
+			FROM observations WHERE kind IN (${kinds}) AND app_run_id IS NOT NULL
+			GROUP BY app_run_id`,
+		)
+		.all(...MEMORY_KINDS) as Array<{
+		appRunId: string;
+		n: number;
+		minTs: number;
+		maxTs: number;
+		raw: number;
+	}>;
+}
+
+/** Markers, raw sample ts and every aggregate's `sampleTs`, without parsing payloads in JS. */
+function runEvents(db: Database.Database, runId: string): RunEvent[] {
+	const rows = db
+		.prepare(
+			`SELECT kind, event_ts AS ts FROM observations
+			WHERE app_run_id = ? AND kind IN ('app.memory', 'app.memory.suspend',
+				'app.memory.resume', 'app.memory.run-end')
+			UNION ALL
+			SELECT 'app.memory' AS kind, j.value AS ts
+			FROM observations o, json_each(o.payload, '$.sampleTs') j
+			WHERE o.app_run_id = ? AND o.kind = 'app.memory.agg'
+			ORDER BY ts`,
+		)
+		.all(runId, runId) as Array<{ kind: string; ts: number }>;
+	return rows.map((r) => ({ kind: MARKERS[r.kind] ?? "sample", ts: r.ts }));
+}
+
+/** Peak total: aggregate maxima in SQL, plus one pass over the (≤ 24 h) raw samples. */
+function runPeak(db: Database.Database, runId: string, raw: number): number {
+	const agg = db
+		.prepare(
+			`SELECT MAX(json_extract(payload, '$.totals.total.max')) AS peak
+			FROM observations WHERE kind = 'app.memory.agg' AND app_run_id = ?`,
+		)
+		.get(runId) as { peak: number | null };
+	let peak = agg.peak ?? 0;
+	if (raw === 0) return peak;
+	const rows = db
+		.prepare(
+			`SELECT kind, event_ts, payload FROM observations
+			WHERE app_run_id = ? AND (kind = 'app.memory'
+				OR (kind = 'app.memory.footprint' AND json_extract(payload, '$.failed') = 0
+					AND event_ts <= (SELECT MAX(event_ts) FROM observations
+						WHERE kind = 'app.memory' AND app_run_id = ?)))
+			ORDER BY event_ts, kind = 'app.memory'`,
+		)
+		.all(runId, runId) as Array<{
+		kind: string;
+		event_ts: number;
+		payload: string;
+	}>;
+	const carry: FootprintCarry = new Map();
+	for (const row of rows) {
+		if (row.kind === "app.memory.footprint") {
+			const fp = JSON.parse(row.payload) as AppMemoryFootprint;
+			for (const r of fp.results) {
+				carry.set(r.pid, { bytes: r.footprintBytes, measuredAt: row.event_ts });
+			}
+			continue;
+		}
+		const sample = JSON.parse(row.payload) as AppMemory;
+		peak = Math.max(peak, resolveSampleTotals(sample, carry).total);
+	}
+	return peak;
+}
+
+function summarizeRun(
+	db: Database.Database,
+	appRunId: string,
+	minTs: number,
+	raw: number,
+): RunSummaryScan {
+	const tracker = createRunTracker(appRunId);
+	let awakeMs = 0;
+	let runEndTs: number | null = null;
+	for (const e of runEvents(db, appRunId)) {
+		awakeMs = Math.max(awakeMs, tracker.push(e).awakeMs);
+		if (e.kind === "run-end") runEndTs = e.ts;
+	}
+	return {
+		appRunId,
+		firstTs: tracker.firstTs() ?? minTs,
+		lastSampleTs: tracker.lastSampleTs(),
+		runEndTs,
+		awakeMs,
+		peakTotal: runPeak(db, appRunId, raw),
+	};
+}
+
+/** Every run's cached summary entry, refreshed where its rows changed. */
+function cachedRuns(db: Database.Database): CachedRun[] {
+	let cache = runCache.get(db);
+	if (!cache) {
+		cache = new Map();
+		runCache.set(db, cache);
+	}
+	const keys = readRunKeys(db);
+	const live = new Set<string>();
+	const out: CachedRun[] = [];
+	for (const k of keys) {
+		live.add(k.appRunId);
+		const key = `${k.n}:${k.minTs}:${k.maxTs}`;
+		let entry = cache.get(k.appRunId);
+		if (!entry || entry.key !== key) {
+			entry = {
+				key,
+				summary: summarizeRun(db, k.appRunId, k.minTs, k.raw),
+				windows: null,
+			};
+			cache.set(k.appRunId, entry);
+		}
+		out.push(entry);
+	}
+	for (const id of cache.keys()) if (!live.has(id)) cache.delete(id);
+	return out;
+}
+
+/** The fields the typical band reads, extracted in SQL. */
+function typicalWindows(db: Database.Database, runId: string): TypicalWindow[] {
+	return db
+		.prepare(
+			`SELECT json_extract(payload, '$.awakeStart') AS awakeStart,
+				json_extract(payload, '$.sampledMs') AS sampledMs,
+				json_extract(payload, '$.ruleTotalMean') AS ruleTotalMean
+			FROM observations WHERE kind = 'app.memory.window' AND app_run_id = ?`,
+		)
+		.all(runId) as TypicalWindow[];
+}
+
+function summaryEnds(summaries: RunSummaryScan[]): Map<string, RunEnd> {
+	return runEndsFor(
+		summaries.map((s) => ({
+			appRunId: s.appRunId,
+			firstTs: s.firstTs,
+			hasRunEnd: s.runEndTs !== null,
+		})),
+	);
+}
+
 /**
  * Every run with stored memory observations, newest launch first. An open
  * run's `awakeMs` ends at its last stored event; `nowMs` is not used.
@@ -233,10 +395,10 @@ export function memoryRuns(
 	db: Database.Database,
 	_nowMs: number,
 ): MemoryRunSummary[] {
-	const scans = scanRuns(db, null);
-	const ends = runEnds(scans);
+	const summaries = cachedRuns(db).map((c) => c.summary);
+	const ends = summaryEnds(summaries);
 	const counts = findingCounts(db);
-	return scans
+	return summaries
 		.map((s): MemoryRunSummary => {
 			const end = ends.get(s.appRunId) ?? "open";
 			const endedAt =
@@ -245,19 +407,13 @@ export function memoryRuns(
 					: end === "crashed"
 						? (s.lastSampleTs ?? s.firstTs)
 						: null;
-			let peakTotal = 0;
-			for (const e of s.entries) {
-				const total =
-					e.kind === "raw" ? e.totals.total : e.agg.totals.total.max;
-				peakTotal = Math.max(peakTotal, total);
-			}
 			return {
 				appRunId: s.appRunId,
 				launchedAt: s.firstTs,
 				endedAt,
 				end,
 				awakeMs: s.awakeMs,
-				peakTotal,
+				peakTotal: s.peakTotal,
 				findings: counts.get(s.appRunId) ?? {
 					critical: 0,
 					warning: 0,
@@ -473,15 +629,24 @@ export function memoryTypical(
 	currentRunId: string,
 	hours: number[],
 ): Array<MemoryTypicalBand | null> {
-	const scans = scanRuns(db, null);
-	const ends = runEnds(scans);
-	const runs: RunWindows[] = scans.map((s) => ({
-		appRunId: s.appRunId,
-		firstTs: s.firstTs,
-		end: ends.get(s.appRunId) ?? "open",
-		awakeUptimeMs: s.awakeMs,
-		windows: s.windows,
-	}));
+	const entries = cachedRuns(db);
+	const ends = summaryEnds(entries.map((c) => c.summary));
+	const runs: RunWindows[] = [];
+	for (const c of entries) {
+		const { appRunId, firstTs, awakeMs } = c.summary;
+		const end = ends.get(appRunId) ?? "open";
+		// Open and current runs never join the baseline: skip their windows.
+		if (end !== "open" && appRunId !== currentRunId) {
+			c.windows ??= typicalWindows(db, appRunId);
+		}
+		runs.push({
+			appRunId,
+			firstTs,
+			end,
+			awakeUptimeMs: awakeMs,
+			windows: c.windows ?? [],
+		});
+	}
 	const baseline = eligibleBaselineRuns(runs, currentRunId);
 	return hours.map((hour) => {
 		const band = typicalAt(baseline, hour);

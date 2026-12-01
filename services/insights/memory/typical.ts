@@ -6,7 +6,11 @@ export interface RunWindows {
 	firstTs: number;
 	end: "quit" | "crashed" | "open";
 	awakeUptimeMs: number;
-	windows: AppMemoryWindow[];
+	/** Only the window fields the baseline reads. */
+	windows: Pick<
+		AppMemoryWindow,
+		"awakeStart" | "sampledMs" | "ruleTotalMean"
+	>[];
 }
 
 export function eligibleBaselineRuns(
