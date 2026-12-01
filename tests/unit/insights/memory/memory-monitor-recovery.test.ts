@@ -81,15 +81,22 @@ function deliver(w: Worker, obs: ObservationInput): void {
 	w.monitor.apply(obs, wrote);
 }
 
-/** Heap minima +4 MB/h, not-attributed +60 MB/h over awake time; terminals flat. */
+/**
+ * Heap minima about +4 MB/h, not-attributed about +60 MB/h over awake time,
+ * terminals flat. A monotone wobble keeps the series non-linear, so a fit
+ * over fewer windows gives a different slope.
+ */
 function sampleAt(awakeMs: number): AppMemory {
 	const base = sampleFixture();
 	const h = awakeMs / HOUR;
+	const wobble = Math.sin((2 * Math.PI * h) / 1.5);
 	return sampleFixture({
 		main: {
 			...base.main,
-			heapUsed: Math.round(base.main.heapUsed + 4 * MB * h),
-			privateBytes: Math.round(base.main.privateBytes + 60 * MB * h),
+			heapUsed: Math.round(base.main.heapUsed + MB * (4 * h + 0.3 * wobble)),
+			privateBytes: Math.round(
+				base.main.privateBytes + MB * (60 * h + 5 * wobble),
+			),
 		},
 	});
 }
@@ -198,16 +205,24 @@ describe("createMemoryMonitor — long suspension, thinning, worker restart", ()
 		expect(windows(b.db)).toEqual(windows(a.db));
 
 		const series = {
-			"heap-trend": "mainHeap",
-			"unattributed-growth": "notAttributed",
+			"heap-trend": { name: "mainHeap", slope: 4 },
+			"unattributed-growth": { name: "notAttributed", slope: 60 },
 		} as const;
+		const firstWindow = windows(b.db)[0]!;
+		expect(firstWindow.tsStart).toBe(T0);
 		for (const rule of ["heap-trend", "unattributed-growth"] as const) {
 			const ea = evidence(a, rule);
 			const eb = evidence(b, rule);
+			expect(eb).toEqual(ea);
 			expect(eb.slopeMBPerH as number).toBeCloseTo(ea.slopeMBPerH as number, 9);
 			expect(eb.r2 as number).toBeCloseTo(ea.r2 as number, 9);
+			expect((eb.sampleRange as number[])[0]).toBe(T0);
+			const expected = series[rule].slope;
+			expect(Math.abs((eb.slopeMBPerH as number) - expected)).toBeLessThan(
+				expected * 0.05,
+			);
 			const fit = fitTrend(
-				trendInputs(windows(b.db), extraAwake, series[rule]),
+				trendInputs(windows(b.db), extraAwake, series[rule].name),
 			);
 			expect(fit?.n).toBe(36);
 			expect(eb.slopeMBPerH as number).toBeCloseTo(fit!.slopeMBPerH, 9);
@@ -216,12 +231,20 @@ describe("createMemoryMonitor — long suspension, thinning, worker restart", ()
 
 		const state = (w: Worker) =>
 			listFindings(w.db, RUN)
-				.map((f) => ({ id: f.findingId, rule: f.rule, state: f.state }))
+				.map((f) => ({
+					id: f.findingId,
+					rule: f.rule,
+					process: f.process,
+					state: f.state,
+				}))
 				.sort((x, y) => x.id.localeCompare(y.id));
 		expect(state(b)).toEqual(state(a));
 		const open = state(b).filter((f) => f.state === "open");
-		expect(open.map((f) => f.rule).sort()).toEqual(
-			expect.arrayContaining(["heap-trend", "unattributed-growth"]),
+		expect(open).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ rule: "heap-trend", process: "main" }),
+				expect.objectContaining({ rule: "unattributed-growth" }),
+			]),
 		);
 
 		const opens = (w: Worker) => lines(w).filter((l) => l.event === "open");

@@ -189,13 +189,43 @@ describe("fitTrend", () => {
 		expect(fitTrend([{ xHours: 1, yMB: 1 }])).toBeNull();
 	});
 
-	it("distinguishes window minima from sample minima (companion case)", () => {
-		const a = [100, 101, 102]; // minima of [100,103],[101,104],[102,105]
-		const b = [100, 102, 104]; // minima of [100,101],[102,103],[104,105]
-		const slope = (ys: number[]) =>
-			fitTrend(ys.map((y, i) => ({ xHours: i, yMB: y })))!.slopeMBPerH;
-		expect(slope(a)).toBeCloseTo(1);
-		expect(slope(b)).toBeCloseTo(2);
+	it("distinguishes window minima that 30-min aggregates cannot (companion case)", () => {
+		const fitOf = (pairs: Array<[number, number]>) => {
+			const windows: AppMemoryWindow[] = [];
+			const acc = createWindowAccumulator("run", 0);
+			pairs.forEach((pair, k) => {
+				pair.forEach((heapMB, j) => {
+					const n = k * 20 + j;
+					acc.add(input(n, { heapMB }));
+				});
+				windows.push(acc.closeOnSuspend()!);
+			});
+			const minima = windows.map((w) => w.main.heapUsedMin / MB);
+			const fit = fitTrend(trendInputs(windows, 3 * 600_000, "mainHeap"))!;
+			return { minima, slope: fit.slopeMBPerH, all: pairs.flat() };
+		};
+		const a = fitOf([
+			[100, 103],
+			[101, 104],
+			[102, 105],
+		]);
+		const b = fitOf([
+			[100, 101],
+			[102, 103],
+			[104, 105],
+		]);
+		// One 30-min aggregate over either run has the same min, max and mean.
+		const stats = (xs: number[]) => [
+			Math.min(...xs),
+			Math.max(...xs),
+			xs.reduce((n, x) => n + x, 0) / xs.length,
+		];
+		expect(stats(a.all)).toEqual(stats(b.all));
+		expect(a.minima).toEqual([100, 101, 102]);
+		expect(b.minima).toEqual([100, 102, 104]);
+		expect(a.slope).toBeCloseTo(6);
+		expect(b.slope).toBeCloseTo(12);
+		expect(a.slope).not.toBeCloseTo(b.slope);
 	});
 });
 
