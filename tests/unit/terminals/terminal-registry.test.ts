@@ -640,37 +640,58 @@ describe("terminal registry: measurement", () => {
 		disconnect() {
 			this.disconnected = true;
 		}
-		fire() {
-			this.cb([], this as unknown as ResizeObserver);
+		/** Deliver one entry whose content box is width×height (jsdom lays out everything as 0×0). */
+		fire(width = 0, height = 0) {
+			const entry = {
+				target: this.observed[0],
+				contentRect: { width, height },
+			} as unknown as ResizeObserverEntry;
+			this.cb([entry], this as unknown as ResizeObserver);
 		}
 	}
 
-	it("re-arms on container resize after the budget, ignoring the observer's initial callback", () => {
+	/** Attach, start a measurement and run it past the frame budget so it waits on render/resize. */
+	function exhaustMeasurement() {
 		FakeResizeObserver.instances = [];
 		vi.stubGlobal("ResizeObserver", FakeResizeObserver);
-		const { registry, frames, log } = setup();
+		const h = setup();
 		const container = newContainer();
-		const handle = registry.attach(ID, container);
+		const handle = h.registry.attach(ID, container);
 		const propose = vi
 			.spyOn(handle.fitAddon, "proposeDimensions")
 			.mockReturnValue(undefined);
 		const measured = vi.fn();
 		handle.whenMeasured(measured);
-		for (let i = 0; i < MEASURE_FRAME_BUDGET; i++) frames.tick();
-		expect(frames.pending()).toBe(0);
+		for (let i = 0; i < MEASURE_FRAME_BUDGET; i++) h.frames.tick();
+		expect(h.frames.pending()).toBe(0);
+		const observer = FakeResizeObserver.instances.at(-1);
+		expect(observer?.observed).toEqual([container]);
+		return { ...h, handle, propose, measured, observer: observer! };
+	}
+
+	it("re-arms on the first callback when it is a real resize of a 0x0 container (no initial callback)", () => {
+		const { frames, propose, measured, observer } = exhaustMeasurement();
+		propose.mockReturnValue({ cols: 80, rows: 24 });
+		observer.fire(800, 400); // the 0→800×400 resize is the first delivery
+		expect(frames.pending()).toBe(1);
+		frames.tick();
+		expect(measured).toHaveBeenCalledTimes(1);
+	});
+
+	it("re-arms on container resize after the budget, ignoring an initial same-size callback", () => {
+		const { registry, frames, log, handle, propose, measured, observer } =
+			exhaustMeasurement();
 		expect(log).toHaveBeenCalledWith("terminal-measure-deferred", {
 			terminalSessionId: ID,
 		});
 
-		const observer = FakeResizeObserver.instances.at(-1);
-		expect(observer?.observed).toEqual([container]);
-		observer!.fire(); // delivered right after observe(): not a real resize
+		observer.fire(0, 0); // delivered right after observe() at the observed size: not a resize
 		expect(frames.pending()).toBe(0);
 
 		propose.mockReturnValue({ cols: 20, rows: 5 });
-		observer!.fire();
+		observer.fire(800, 400);
 		expect(frames.pending()).toBe(1);
-		expect(observer!.disconnected).toBe(true);
+		expect(observer.disconnected).toBe(true);
 		frames.tick();
 		expect(measured).toHaveBeenCalledTimes(1);
 		expect(registry.debugEntries()[0]?.measuredEver).toBe(true);

@@ -198,14 +198,20 @@ export function createTerminalRegistry(
 	): (() => void) => {
 		const Observer = globalThis.ResizeObserver;
 		if (!Observer) return () => {};
-		// observe() always delivers one initial callback; it is not a size change,
-		// and treating it as one would re-arm immediately after every exhaustion.
-		let initialSkipped = false;
-		const observer = new Observer(() => {
-			if (!initialSkipped) {
-				initialSkipped = true;
+		// observe() may deliver an initial callback at the current size; that is
+		// not a resize, and re-arming on it would restart polling after every
+		// exhaustion. Ignore only same-size callbacks: for a 0×0 container the
+		// first callback is the real 0→N resize the deferred poll is waiting on.
+		let lastSize = contentBoxSize(container);
+		const observer = new Observer((entries) => {
+			const rect = entries[entries.length - 1]?.contentRect;
+			const size = rect
+				? { width: rect.width, height: rect.height }
+				: contentBoxSize(container);
+			if (size.width === lastSize.width && size.height === lastSize.height) {
 				return;
 			}
+			lastSize = size;
 			cb();
 		});
 		observer.observe(container);
@@ -356,6 +362,7 @@ export function createTerminalRegistry(
 		},
 
 		has(sessionId) {
+			// Stays true for a released entry that is still attached, until its detach disposes it.
 			return entries.has(sessionId);
 		},
 
@@ -386,6 +393,22 @@ export function createTerminalRegistry(
 	};
 
 	return registry;
+}
+
+/** Content-box size, the same box ResizeObserverEntry.contentRect reports. */
+function contentBoxSize(el: HTMLElement): { width: number; height: number } {
+	const style = el.ownerDocument.defaultView?.getComputedStyle(el);
+	const px = (v: string | undefined) => Number.parseFloat(v ?? "") || 0;
+	return {
+		width: Math.max(
+			0,
+			el.clientWidth - px(style?.paddingLeft) - px(style?.paddingRight),
+		),
+		height: Math.max(
+			0,
+			el.clientHeight - px(style?.paddingTop) - px(style?.paddingBottom),
+		),
+	};
 }
 
 function createDefaultTerminal(): { term: Terminal; fitAddon: FitAddon } {
