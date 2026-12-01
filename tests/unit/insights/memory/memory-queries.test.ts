@@ -1,0 +1,337 @@
+import Database from "better-sqlite3";
+import { beforeEach, describe, expect, it } from "vitest";
+import { upsertFinding } from "../../../../services/insights/memory/findings-store.js";
+import type {
+	AppMemory,
+	AppMemoryWindow,
+} from "../../../../services/insights/memory/memory-payloads.js";
+import {
+	memoryFindings,
+	memoryRuns,
+	memorySeries,
+	memoryTypical,
+} from "../../../../services/insights/memory/memory-queries.js";
+import type { Finding } from "../../../../services/insights/memory/rule-engine.js";
+import { thinMemory } from "../../../../services/insights/memory/thinning.js";
+import { insertObservation } from "../../../../services/insights/store/observations.js";
+import { migrate } from "../../../../services/insights/store/schema.js";
+import { mirrorRecord, sampleFixture } from "./fixtures.js";
+
+const BUCKET = 1_800_000;
+const HOUR = 3_600_000;
+const DAY = 86_400_000;
+const GB = 1024 ** 3;
+const B0 = 1_700_000_000_000 - (1_700_000_000_000 % BUCKET);
+const NOW = B0 + BUCKET + DAY + 600_000;
+const RUN = "run-1";
+const EST_100x80 = 100 * 80 * 12;
+
+let db: Database.Database;
+let seq = 0;
+
+beforeEach(() => {
+	db = new Database(":memory:");
+	migrate(db);
+	seq = 0;
+});
+
+function insert(
+	kind: string,
+	runId: string,
+	ts: number,
+	payload: Record<string, unknown>,
+): void {
+	seq += 1;
+	insertObservation(db, {
+		eventId: `${kind}_${runId}_${ts}_${seq}`,
+		kind,
+		source: "app",
+		origin: "app-managed",
+		tsPrecision: "exact",
+		eventTs: ts,
+		parserVersion: 1,
+		schemaVersion: 1,
+		ingestedAt: 0,
+		subjectId: null,
+		appRunId: runId,
+		payload,
+	});
+}
+
+function sample(runId: string, ts: number, over: Partial<AppMemory> = {}) {
+	insert("app.memory", runId, ts, sampleFixture(over));
+}
+
+function marker(kind: string, runId: string, ts: number) {
+	insert(`app.memory.${kind}`, runId, ts, { v: 1 });
+}
+
+function finding(over: Partial<Finding> = {}): Finding {
+	return {
+		findingId: `f-${Math.random()}`,
+		appRunId: RUN,
+		rule: "orphan-terminal",
+		process: "main",
+		subject: "term-1",
+		severity: "critical",
+		state: "open",
+		firstSeen: 1,
+		lastSeen: 2,
+		acknowledgedAt: null,
+		evidence: {},
+		...over,
+	};
+}
+
+const GPU = {
+	pid: 300,
+	type: "GPU",
+	serviceName: null,
+	creationTime: 3_000,
+	workingSetBytes: 50_000_000,
+};
+
+describe("memorySeries", () => {
+	it("returns an empty series for an unknown run", () => {
+		expect(memorySeries(db, "nope", "run", NOW)).toEqual({
+			points: [],
+			terminals: [],
+			baselineBytes: 87_031_808,
+		});
+	});
+
+	it("unions aggregate buckets and raw samples in ts order", () => {
+		sample(RUN, B0 + 1_000);
+		sample(RUN, B0 + 31_000, {
+			main: { ...sampleFixture().main, privateBytes: 160_000_000 },
+		});
+		thinMemory(db, NOW, () => new Map());
+		sample(RUN, NOW - 60_000);
+		sample(RUN, NOW - 30_000);
+
+		const { points } = memorySeries(db, RUN, "run", NOW);
+		expect(points.map((p) => [p.ts, p.aggregated])).toEqual([
+			[B0, true],
+			[NOW - 60_000, false],
+			[NOW - 30_000, false],
+		]);
+		const [agg, raw] = points;
+		expect(agg.total).toBe(455_000_000);
+		expect(agg.totalMin).toBe(450_000_000);
+		expect(agg.totalMax).toBe(460_000_000);
+		expect(agg.series.main).toEqual({
+			bytes: 155_000_000,
+			label: "measured",
+		});
+		expect(agg.series.gpu).toBeNull();
+		expect(raw.total).toBe(450_000_000);
+		expect(raw.terminalsEst).toBe(2 * EST_100x80);
+		expect(raw.notAttributed).toBe(450_000_000 - 2 * EST_100x80);
+		expect(raw.totalMin).toBeUndefined();
+		expect(raw.series.renderer).toEqual({
+			bytes: 300_000_000,
+			label: "measured",
+		});
+	});
+
+	it("limits points to the requested range", () => {
+		sample(RUN, NOW - 2 * HOUR);
+		sample(RUN, NOW - 30 * 60_000);
+		expect(memorySeries(db, RUN, "1h", NOW).points.map((p) => p.ts)).toEqual([
+			NOW - 30 * 60_000,
+		]);
+		expect(memorySeries(db, RUN, "24h", NOW).points).toHaveLength(2);
+	});
+
+	it("labels GPU approximate before the first footprint and measured after", () => {
+		const processes = [...sampleFixture().processes, GPU];
+		sample(RUN, NOW - 90_000, { processes });
+		insert("app.memory.footprint", RUN, NOW - 70_000, {
+			v: 1,
+			results: [{ pid: 300, type: "GPU", footprintBytes: 40_000_000 }],
+			failed: false,
+		});
+		insert("app.memory.footprint", RUN, NOW - 65_000, {
+			v: 1,
+			results: [],
+			failed: true,
+		});
+		sample(RUN, NOW - 60_000, { processes });
+
+		const { points } = memorySeries(db, RUN, "run", NOW);
+		expect(points.map((p) => p.series.gpu)).toEqual([
+			{ bytes: 50_000_000, label: "approximate" },
+			{ bytes: 40_000_000, label: "measured" },
+		]);
+		expect(points[1].total).toBe(490_000_000);
+	});
+
+	it("computes deltaRun across an aggregated and a raw bucket", () => {
+		sample(RUN, B0 + 1_000);
+		thinMemory(db, NOW, () => new Map());
+		sample(RUN, NOW - 30_000, {
+			mainMirrors: [mirrorRecord({ rowsHeld: 200 })],
+		});
+
+		const { terminals } = memorySeries(db, RUN, "1h", NOW);
+		const main = terminals.find((t) => t.side === "main");
+		const renderer = terminals.find((t) => t.side === "renderer");
+		expect(main).toMatchObject({
+			sessionId: "term-1",
+			estLast: 2 * EST_100x80,
+			deltaRun: EST_100x80,
+			rows: 200,
+			state: "live",
+		});
+		expect(renderer).toMatchObject({
+			sessionId: "term-1",
+			estLast: EST_100x80,
+			deltaRun: 0,
+			processSessionId: "proc-1",
+			workspaceId: "ws-1",
+			worktreeId: "wt-1",
+			provider: "claude",
+			state: "live",
+		});
+	});
+
+	it("marks a terminal orphan when an open orphan-terminal finding names it", () => {
+		sample(RUN, NOW - 30_000);
+		upsertFinding(db, finding());
+		upsertFinding(db, finding({ process: "renderer", state: "resolved" }));
+		const { terminals } = memorySeries(db, RUN, "run", NOW);
+		expect(terminals.find((t) => t.side === "main")?.state).toBe("orphan");
+		expect(terminals.find((t) => t.side === "renderer")?.state).toBe("live");
+	});
+});
+
+describe("memoryRuns", () => {
+	it("returns [] for an empty store", () => {
+		expect(memoryRuns(db, NOW)).toEqual([]);
+	});
+
+	it("reports quit, crashed and open runs newest first", () => {
+		const Q = NOW - 10 * HOUR;
+		sample("run-q", Q);
+		sample("run-q", Q + 30_000);
+		marker("suspend", "run-q", Q + 60_000);
+		marker("resume", "run-q", Q + 60_000 + HOUR);
+		sample("run-q", Q + 90_000 + HOUR);
+		marker("run-end", "run-q", Q + 2 * HOUR);
+
+		const A = NOW - 5 * HOUR;
+		sample("run-a", A);
+		sample("run-a", A + 30_000);
+
+		const N = NOW - HOUR;
+		sample("run-b", N, {
+			main: { ...sampleFixture().main, privateBytes: GB },
+		});
+		upsertFinding(db, finding({ appRunId: "run-b" }));
+		upsertFinding(
+			db,
+			finding({ appRunId: "run-b", severity: "warning", state: "resolved" }),
+		);
+
+		expect(memoryRuns(db, NOW)).toEqual([
+			{
+				appRunId: "run-b",
+				launchedAt: N,
+				endedAt: null,
+				end: "open",
+				awakeMs: 0,
+				peakTotal: GB + 300_000_000,
+				findings: { critical: 1, warning: 1, notice: 0 },
+			},
+			{
+				appRunId: "run-a",
+				launchedAt: A,
+				endedAt: A + 30_000,
+				end: "crashed",
+				awakeMs: 30_000,
+				peakTotal: 450_000_000,
+				findings: { critical: 0, warning: 0, notice: 0 },
+			},
+			{
+				appRunId: "run-q",
+				launchedAt: Q,
+				endedAt: Q + 2 * HOUR,
+				end: "quit",
+				awakeMs: HOUR,
+				peakTotal: 450_000_000,
+				findings: { critical: 0, warning: 0, notice: 0 },
+			},
+		]);
+	});
+
+	it("takes the peak from aggregate max for thinned buckets", () => {
+		sample(RUN, B0 + 1_000);
+		sample(RUN, B0 + 31_000, {
+			main: { ...sampleFixture().main, privateBytes: 160_000_000 },
+		});
+		thinMemory(db, NOW, () => new Map());
+		const [run] = memoryRuns(db, NOW);
+		expect(run).toMatchObject({
+			launchedAt: B0 + 1_000,
+			peakTotal: 460_000_000,
+			awakeMs: 30_000,
+		});
+	});
+});
+
+describe("memoryFindings", () => {
+	it("lists the run's findings", () => {
+		upsertFinding(db, finding({ findingId: "a" }));
+		upsertFinding(db, finding({ findingId: "b", appRunId: "other" }));
+		expect(memoryFindings(db, RUN).map((f) => f.findingId)).toEqual(["a"]);
+	});
+});
+
+function windowRow(awakeStart: number, mean: number): AppMemoryWindow {
+	return {
+		v: 1,
+		windowIndex: awakeStart / 600_000,
+		awakeStart,
+		awakeEnd: awakeStart + 600_000,
+		tsStart: 1,
+		tsEnd: 2,
+		sampleTs: [],
+		lastSampleTs: 2,
+		samples: 20,
+		sampledMs: 600_000,
+		partial: false,
+		main: { heapUsedMin: 0, terminalsEstLast: 0 },
+		renderer: null,
+		notAttributedMin: 0,
+		ruleTotalMean: mean,
+	};
+}
+
+describe("memoryTypical", () => {
+	it("returns null per hour for an empty store", () => {
+		expect(memoryTypical(db, RUN, [0, 1])).toEqual([null, null]);
+	});
+
+	it("builds the p25-p75 band from completed prior runs", () => {
+		[1, 2, 3].forEach((n) => {
+			const id = `prior-${n}`;
+			const start = NOW - (10 - n) * 2 * HOUR;
+			sample(id, start);
+			for (let k = 0; k < 6; k++) {
+				insert(
+					"app.memory.window",
+					id,
+					start + (k + 1) * 600_000,
+					windowRow(k * 600_000, n * GB),
+				);
+			}
+			marker("run-end", id, start + HOUR);
+		});
+		sample(RUN, NOW - 60_000);
+
+		expect(memoryTypical(db, RUN, [0, 1])).toEqual([
+			{ hour: 0, p25: 1.5 * GB, p75: 2.5 * GB, runs: 3 },
+			null,
+		]);
+	});
+});

@@ -72,7 +72,7 @@ function mergeStat(stat: Stat, count: number, value: number, ts: number): Stat {
 	};
 }
 
-function seriesValue(
+export function seriesValue(
 	totals: SampleTotals,
 	key: SeriesKey,
 ): { value: number; measured: boolean } | null {
@@ -105,7 +105,7 @@ function seriesValue(
 	}
 }
 
-interface TerminalObservation {
+export interface TerminalObservation {
 	sessionId: string;
 	side: "main" | "renderer";
 	est: number;
@@ -118,7 +118,7 @@ interface TerminalObservation {
 	provider: string | null;
 }
 
-function terminalObservations(sample: AppMemory): TerminalObservation[] {
+export function terminalObservations(sample: AppMemory): TerminalObservation[] {
 	const out: TerminalObservation[] = sample.mainMirrors.map((m) => ({
 		sessionId: m.sessionId,
 		side: "main",
