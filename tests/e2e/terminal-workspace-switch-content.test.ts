@@ -912,13 +912,9 @@ test("exited slotted shell keeps its final output across a session switch", asyn
 		"FINAL-MARK",
 		{ timeout: 10_000 },
 	);
-	await expect(page.locator(
-			'[data-active="true"] [data-testid="slot-badge-1"]',
-		)).toHaveAttribute(
-		"data-status",
-		/exited|error/,
-		{ timeout: 15_000 },
-	);
+	await expect(
+		page.locator('[data-active="true"] [data-testid="slot-badge-1"]'),
+	).toHaveAttribute("data-status", /exited|error/, { timeout: 15_000 });
 
 	await sessionRoundTrip();
 
