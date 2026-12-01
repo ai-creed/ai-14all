@@ -51,7 +51,8 @@ export interface MemoryViewData {
 
 export function useMemoryViewData(): MemoryViewData {
 	const snapshot = useMemoryStatus();
-	const captureOn = snapshot?.captureOn !== false;
+	const snapshotKnown = snapshot !== null;
+	const captureOn = snapshot?.captureOn === true;
 	const [selectedRunId, setRunId] = useState<string | null>(null);
 	const [range, setRange] = useState<MemoryRange>("run");
 	const [tick, setTick] = useState(0);
@@ -63,6 +64,7 @@ export function useMemoryViewData(): MemoryViewData {
 	}, []);
 
 	useEffect(() => {
+		if (!snapshotKnown) return undefined;
 		const memory = window.ai14all?.insights?.memory;
 		if (!memory) {
 			setLoaded({ ...INITIAL, status: "error" });
@@ -78,7 +80,12 @@ export function useMemoryViewData(): MemoryViewData {
 					return;
 				}
 				const runs = runsRes.data;
-				const runId = selectedRunId ?? runs[0]?.appRunId ?? null;
+				const selectionValid =
+					selectedRunId !== null &&
+					runs.some((r) => r.appRunId === selectedRunId);
+				const runId = selectionValid
+					? selectedRunId
+					: (runs[0]?.appRunId ?? null);
 				if (!runId) {
 					setLoaded({ ...INITIAL, status: "empty", runs });
 					return;
@@ -114,21 +121,26 @@ export function useMemoryViewData(): MemoryViewData {
 		return () => {
 			cancelled = true;
 		};
-	}, [selectedRunId, range, captureOn, tick]);
+	}, [snapshotKnown, selectedRunId, range, captureOn, tick]);
 
 	const ack = useCallback(
 		async (findingId: string): Promise<boolean> => {
 			const memory = window.ai14all?.insights?.memory;
 			if (!captureOn || !memory) return false;
-			const res = await memory.ack(findingId);
-			if (res.ok) setTick((n) => n + 1);
-			return res.ok;
+			try {
+				const res = await memory.ack(findingId);
+				if (res.ok) setTick((n) => n + 1);
+				return res.ok;
+			} catch {
+				return false;
+			}
 		},
 		[captureOn],
 	);
 
-	const status: MemoryViewStatus =
-		loaded.status === "loading" || loaded.status === "error"
+	const status: MemoryViewStatus = !snapshotKnown
+		? "loading"
+		: loaded.status === "loading" || loaded.status === "error"
 			? loaded.status
 			: !captureOn
 				? "off"

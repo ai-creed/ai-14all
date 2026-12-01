@@ -3,6 +3,7 @@ import {
 	buildMemoryTiles,
 	buildTerminalTable,
 	formatBytes,
+	type MemoryTypicalEntry,
 } from "../../../../../src/features/insights/memory/logic/memory-view-model.js";
 import type {
 	InsightsMemoryFinding,
@@ -101,6 +102,8 @@ describe("buildMemoryTiles", () => {
 				finding("warning", "resolved"),
 			],
 			[null, { hour: 1, p25: 1, p75: 2, runs: 4 }],
+			0,
+			1.5 * 3_600_000,
 		);
 		expect(tiles.nowBytes).toBe(1600 * MB);
 		expect(tiles.typical).toEqual({ p25: 1, p75: 2 });
@@ -114,6 +117,19 @@ describe("buildMemoryTiles", () => {
 			notAttributed: 400 * MB,
 		});
 		expect(tiles.findings).toEqual({ critical: 1, warning: 2, notice: 1 });
+	});
+
+	it("selects the band for the floor awake hour only", () => {
+		const typical: MemoryTypicalEntry[] = [
+			{ hour: 0, p25: 5, p75: 6, runs: 3 },
+			{ hour: 1, p25: 1, p75: 2, runs: 4 },
+			{ hour: 2, p25: 9, p75: 9, runs: 4 },
+		];
+		const at = (ms: number, list = typical) =>
+			buildMemoryTiles(points, [], list, 0, ms).typical;
+		expect(at(1.5 * 3_600_000)).toEqual({ p25: 1, p75: 2 });
+		expect(at(0)).toEqual({ p25: 5, p75: 6 });
+		expect(at(1.5 * 3_600_000, [typical[0]!, null, typical[2]!])).toBeNull();
 	});
 
 	it("handles no points and no typical", () => {
@@ -167,6 +183,29 @@ describe("buildTerminalTable", () => {
 			kind: "shell",
 			workspace: "—",
 		});
+	});
+
+	it("fills label, kind and workspace from later rows", () => {
+		const table = buildTerminalTable(
+			[
+				row({ side: "renderer", processSessionId: null, workspaceId: null }),
+				row({
+					side: "main",
+					processSessionId: "p1",
+					workspaceId: "w1",
+					provider: "claude",
+				}),
+			],
+			{ p1: "named" },
+			workspaces,
+			0,
+		);
+		expect(table[0]).toMatchObject({
+			label: "named",
+			kind: "claude",
+			workspace: "alpha",
+		});
+		expect(table[table.length - 1]?.kind).toBe("—");
 	});
 
 	it("appends not attributed and all terminals rows", () => {

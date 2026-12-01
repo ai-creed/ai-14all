@@ -32,18 +32,21 @@ export interface MemoryTiles {
 
 /**
  * `typical` is the per-hour list the data hook fetches (hours 0..current);
- * the last non-null entry is the band for the current uptime. `terminalCount`
- * is the number of terminals held, from the terminal table.
+ * the entry whose hour equals floor(awakeMs / 1h) is the band for the current
+ * uptime (null when that bucket has no band). `terminalCount` is the number of
+ * terminals held, from the terminal table.
  */
 export function buildMemoryTiles(
 	points: InsightsMemoryPoint[],
 	findings: InsightsMemoryFinding[],
 	typical: MemoryTypicalEntry[],
 	terminalCount = 0,
+	awakeMs = 0,
 ): MemoryTiles {
 	const first = points[0];
 	const last = points[points.length - 1];
-	const band = [...typical].reverse().find((entry) => entry !== null) ?? null;
+	const hour = Math.floor(awakeMs / 3_600_000);
+	const band = typical.find((entry) => entry?.hour === hour) ?? null;
 	const open = findings.filter((f) => f.state === "open");
 	return {
 		nowBytes: last?.total ?? 0,
@@ -90,6 +93,11 @@ export function buildTerminalTable(
 ): TerminalTableRow[] {
 	const titles = new Map(workspaces.map((w) => [w.workspaceId, w.title]));
 	const merged = new Map<string, TerminalTableRow>();
+	const identity = (r: InsightsMemoryTerminalRow) => ({
+		kind: r.provider,
+		label: r.processSessionId ? labels[r.processSessionId] : undefined,
+		workspace: r.workspaceId ? titles.get(r.workspaceId) : undefined,
+	});
 	for (const r of rows) {
 		let row = merged.get(r.sessionId);
 		if (!row) {
@@ -109,6 +117,11 @@ export function buildTerminalTable(
 			};
 			merged.set(r.sessionId, row);
 		}
+		const id = identity(r);
+		if (id.kind && row.kind === "shell") row.kind = id.kind;
+		if (id.workspace && row.workspace === "—") row.workspace = id.workspace;
+		if (id.label) row.label = id.label;
+		else if (row.label === "shell" && id.kind) row.label = id.kind;
 		if (r.side === "renderer") row.rendererEst = r.estLast;
 		else row.mainEst = r.estLast;
 		row.total += r.estLast;
@@ -128,7 +141,7 @@ export function buildTerminalTable(
 		{
 			key: "not-attributed",
 			label: "not attributed",
-			kind: "shell",
+			kind: "—",
 			workspace: "—",
 			state: null,
 			rows: 0,
@@ -141,7 +154,7 @@ export function buildTerminalTable(
 		{
 			key: "all-terminals",
 			label: "all terminals",
-			kind: "shell",
+			kind: "—",
 			workspace: "—",
 			state: null,
 			rows: sum((t) => t.rows),

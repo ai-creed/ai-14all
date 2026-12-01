@@ -123,6 +123,56 @@ describe("useMemoryViewData", () => {
 		expect(result.current.runs.map((r) => r.appRunId)).toEqual(["r2", "r1"]);
 	});
 
+	it("runs envelope failure yields error", async () => {
+		memory.runs.mockResolvedValue({ ok: false, reason: "busy" });
+		const { result } = renderHook(() => useMemoryViewData());
+		await waitFor(() => expect(result.current.status).toBe("error"));
+	});
+
+	it("zero runs yields empty", async () => {
+		memory.runs.mockResolvedValue({ ok: true, data: [] });
+		const { result } = renderHook(() => useMemoryViewData());
+		await waitFor(() => expect(result.current.status).toBe("empty"));
+		expect(result.current.runId).toBeNull();
+	});
+
+	it("stays loading and fetches once until the snapshot arrives", async () => {
+		let resolve: (v: unknown) => void = () => {};
+		memory.getStatus.mockReturnValue(new Promise((r) => (resolve = r)));
+		const { result } = renderHook(() => useMemoryViewData());
+		await act(async () => {});
+		expect(result.current.status).toBe("loading");
+		expect(memory.runs).not.toHaveBeenCalled();
+		let acked = true;
+		await act(async () => {
+			acked = await result.current.ack("f1");
+		});
+		expect(acked).toBe(false);
+		expect(memory.ack).not.toHaveBeenCalled();
+		await act(async () => resolve({ captureOn: true, status: null }));
+		await waitFor(() => expect(result.current.status).toBe("live"));
+		expect(memory.runs).toHaveBeenCalledTimes(1);
+	});
+
+	it("ack resolves false when IPC rejects", async () => {
+		memory.ack.mockRejectedValue(new Error("boom"));
+		const { result } = renderHook(() => useMemoryViewData());
+		await waitFor(() => expect(result.current.status).toBe("live"));
+		let acked = true;
+		await act(async () => {
+			acked = await result.current.ack("f1");
+		});
+		expect(acked).toBe(false);
+	});
+
+	it("falls back to the newest run when the selection disappears", async () => {
+		const { result } = renderHook(() => useMemoryViewData());
+		await waitFor(() => expect(result.current.status).toBe("live"));
+		memory.runs.mockResolvedValue({ ok: true, data: [run("r3", "open")] });
+		act(() => result.current.setRunId("r1"));
+		await waitFor(() => expect(result.current.runId).toBe("r3"));
+	});
+
 	it("range and run changes refetch", async () => {
 		const { result } = renderHook(() => useMemoryViewData());
 		await waitFor(() => expect(result.current.status).toBe("live"));
