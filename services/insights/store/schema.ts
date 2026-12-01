@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 
-export const TARGET_SCHEMA_VERSION = 3;
+export const TARGET_SCHEMA_VERSION = 4;
 
 // Frozen v1 history — never edit this string; additive changes are later steps.
 // Exported so tests can hand-build a store exactly as v1-era migrate() left it.
@@ -94,6 +94,27 @@ CREATE INDEX idx_obs_span ON observations (source, kind, occurred_end, occurred_
 CREATE INDEX idx_obs_kind_occstart ON observations (kind, occurred_start);
 `;
 
+// v4 (memory insights): durable memory findings plus a (kind, app_run_id, event_ts)
+// index so per-run memory sample reads and thinning are range seeks.
+export const DDL_V4 = `
+CREATE TABLE memory_findings (
+  finding_id       TEXT PRIMARY KEY,
+  app_run_id       TEXT NOT NULL,
+  rule             TEXT NOT NULL,
+  process          TEXT,
+  subject          TEXT,
+  severity         TEXT NOT NULL,
+  state            TEXT NOT NULL,
+  first_seen       INTEGER NOT NULL,
+  last_seen        INTEGER NOT NULL,
+  acknowledged_at  INTEGER,
+  evidence         TEXT NOT NULL
+);
+CREATE INDEX idx_memory_findings_run_state ON memory_findings (app_run_id, state);
+CREATE INDEX idx_memory_findings_first_seen ON memory_findings (first_seen);
+CREATE INDEX idx_obs_kind_run_ts ON observations (kind, app_run_id, event_ts);
+`;
+
 export function migrate(db: Database.Database): void {
 	const current = db.pragma("user_version", { simple: true }) as number;
 	if (current < 1)
@@ -110,5 +131,10 @@ export function migrate(db: Database.Database): void {
 		db.transaction(() => {
 			db.exec(DDL_V3);
 			db.pragma("user_version = 3");
+		})();
+	if (current < 4)
+		db.transaction(() => {
+			db.exec(DDL_V4);
+			db.pragma("user_version = 4");
 		})();
 }
