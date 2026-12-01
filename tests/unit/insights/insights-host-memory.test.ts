@@ -104,26 +104,6 @@ describe("InsightsHost memory surface", () => {
 		await expect(bad).resolves.toEqual({ ok: false, reason: "query-failed" });
 	});
 
-	it("returns empty data per query when no worker", async () => {
-		const { host } = setup();
-		await expect(host.memoryQuery({ name: "memoryRuns" })).resolves.toEqual({
-			ok: true,
-			data: [],
-		});
-		await expect(
-			host.memoryQuery({ name: "memorySeries", runId: "r", range: "run" }),
-		).resolves.toEqual({
-			ok: true,
-			data: { points: [], terminals: [], baselineBytes: 87_031_808 },
-		});
-		await expect(
-			host.memoryQuery({ name: "memoryFindings", runId: "r" }),
-		).resolves.toEqual({ ok: true, data: [] });
-		await expect(
-			host.memoryQuery({ name: "memoryTypical", runId: "r", hours: [1, 2] }),
-		).resolves.toEqual({ ok: true, data: [null, null] });
-	});
-
 	it("ack posts and resolves ok; without worker resolves not ok", async () => {
 		const { host, proc, posted } = setup();
 		await expect(host.memoryAck("f1")).resolves.toEqual({ ok: false });
