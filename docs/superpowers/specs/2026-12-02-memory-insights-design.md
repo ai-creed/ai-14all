@@ -1,6 +1,6 @@
 # Memory insights — app memory over time, per-terminal attribution, leak findings, quiet badge
 
-**Date:** 2026-12-02 · **Status:** design approved (2026-12-02), not yet implemented
+**Date:** 2026-12-02 · **Status:** design approved (2026-12-02), revised after spec review round 1 (mirror dedupe, expected renderer set, suspend/resume, thinning statistics), not yet implemented
 **Prototype (approved 2026-12-02):** `docs/design-specs/2026-12-02-memory-insights-prototype.html`
 **Builds on:** insights capture module (`services/insights/`, `electron/main/services/insights-host.ts`),
 insights dashboard slice 1 (`docs/design-specs/2026-07-28-insights-dashboard-design.md`),
@@ -112,9 +112,21 @@ parts:
 - Process list from `app.getAppMetrics()`: `pid`, `type`, `serviceName`, `creationTime`, working set.
 - Main's own `getProcessMemoryInfo().private` plus `process.memoryUsage()`.
 - **Per main-process terminal mirror:** `sessionId`, `rows held` (`buffer.normal.length`, plus alternate
-  rows when active), `cols`, `altScreen`. Read from `TerminalService`'s mirrors map, plus the XBP
-  catalog's adopted mirrors.
-- **Live session ids** known to `TerminalService`.
+  rows when active), `cols`, `altScreen`, `live: boolean`, `adopted: boolean`.
+  - **One record per actual mirror.** The held set is the **union, keyed by terminal `sessionId`**, of
+    `TerminalService`'s mirrors map and the XBP catalog's adopted mirrors. `takeMirror()` hands the
+    catalog the *same* `PtyMirror` object while the service keeps it in its map, so a live adopted
+    session appears in both sources but is **one** mirror: one record, `live: true, adopted: true`,
+    estimated once.
+  - After the PTY exits, the service drops its map entry and the catalog keeps the adopted mirror until
+    its drain finishes: one record, `live: false, adopted: true`.
+  - A plain shell mirror is `live: true, adopted: false` and is disposed on exit.
+  - If the two sources ever hold *different* mirror objects for one `sessionId`, the sampler emits one
+    record per object and logs a `monitor` line; this is itself the double-holding a leak check wants
+    to see, and the `count-mismatch` rule catches it.
+- **Expected main population:** the union, keyed by `sessionId`, of session ids live in `TerminalService`
+  and session ids held by the catalog. Sent as a set of ids, not two counts, so the worker never adds
+  the two populations.
 
 **Renderer part** (pushed by the renderer on its own 30 s timer through a new preload method; main
 holds the latest one):
@@ -128,6 +140,18 @@ holds the latest one):
     command line.
   - The dashboard resolves the display label from live workspace state when the process still exists.
     Otherwise it falls back to the provider name, or `shell` when there is no provider.
+- **Expected renderer population**, computed from workspace state independently of the registry, so a
+  missing registry entry is still visible to the worker:
+  - `expectedTerminalSessionIds`: the `terminalSessionId` of every `ProcessSession` in renderer
+    workspace state whose `terminalSessionId` is **non-null** and **not released** in the registry.
+  - **Not eligible** (never expected to have an entry): sessions with `terminalSessionId: null`. This
+    covers restored sessions in the lazy `restarting` state (`workspace-state.ts` restores them with
+    `terminalSessionId: null`) and any other session that has no terminal yet.
+  - The registry creates an entry on first write or attach. A just-spawned terminal that has not
+    written yet is briefly expected without an entry; the 10-minute persistence of `count-mismatch`
+    absorbs that.
+  - Carries ids only, together with each id's `processSessionId` for attribution in the finding's
+    evidence.
 
 If the renderer part is older than 90 s, the sample marks it `rendererStale: true`. The dashboard shows
 renderer values as stale, and the rules skip renderer-based checks for that sample.
@@ -152,10 +176,28 @@ drawing layer and DOM are excluded and stated as such in the UI.
   - When capture is disabled, nothing is sampled. The dashboard shows "memory capture is off".
 - **Thinning** runs in the worker, hourly:
   - samples older than 24 h are replaced by one **30-minute aggregate** per run;
-  - each aggregate holds min, mean and max per process value, and max rows per terminal;
+  - each aggregate holds min, mean and max per process value;
+  - **per terminal and per side** (renderer entry, main mirror), the aggregate holds **estimate
+    statistics, not reconstructable inputs**. The estimate (`rows × cols × 12 B`) is computed per raw
+    sample from that sample's contemporaneous rows and cols, then reduced:
+    - `estFirst`, `estLast` (with their sample timestamps), `estMin`, `estMean`, `estMax`;
+    - `rowsMax` and `colsLast` for display only, never used to recompute bytes;
+    - `stateLast` (live / exited / orphan) and the attribution ids from the last sample;
+    - `samples` (how many raw samples in the bucket held this terminal);
+  - **per bucket totals**, reduced from per-sample sums: `terminalsEst` (sum over all terminals and both
+    sides in each sample) and `notAttributed` (measured total minus that sum), each with first, last,
+    min, mean and max. Summing per-terminal means is never used for the chart, because a terminal that
+    is present for part of a bucket would skew it;
   - it is stored as kind `app.memory.agg` with a deterministic `eventId` (run + bucket start), so a
     rerun of thinning is idempotent.
   - Raw rows are deleted only after their aggregate commits.
+- **Historical queries over aggregates** use only those fields:
+  - charts plot the bucket `mean`, with the `min`–`max` band available to the tooltip;
+  - the terminals table for a past range shows each terminal's `estLast` of the last bucket in range,
+    and `Δ this run` = that value minus the run's earliest `estFirst` for the terminal;
+  - peak values (run picker "peak") use `estMax` / total `max`.
+  - Over raw rows the same quantities come straight from samples, so raw and aggregated views agree on
+    `first`, `last`, `min` and `max`.
 - **Retention:** existing 365-day `pruneRetention`; no change.
 - **Rough volume:** 2 880 raw rows per day of uptime (pruned after 24 h) plus 48 aggregates per day.
 
@@ -169,7 +211,7 @@ The worker evaluates the rules after each inserted sample. Each finding has:
 | Rule | Condition | Severity |
 |---|---|---|
 | `orphan-terminal` | A renderer registry entry or main mirror exists for a session that is removed from workspace state (renderer) or no longer live in `TerminalService` and not adopted by the XBP catalog (main), on **3 consecutive samples** | critical |
-| `count-mismatch` | Renderer entries ≠ sessions known to the renderer, or main mirrors ≠ live sessions + adopted, for **10 consecutive minutes**, and not explained by an orphan finding | warning |
+| `count-mismatch` | The set of renderer registry entry ids ≠ `expectedTerminalSessionIds` (§5), or the set of main mirror `sessionId`s ≠ the expected main population (§5, the **union** of live and catalog-held ids, never their sum), for **10 consecutive minutes**, and not explained by an orphan finding. Compared as **sets**, so evidence names the missing and extra ids. A main side with two mirror records for one id is also a mismatch | warning |
 | `heap-trend` (main and renderer separately) | Over the last **6 h**, take the **minimum `heapUsed` per 10-min window** (a post-GC proxy; GC cannot be forced in production). A least-squares slope **> 2 MB/h** with **r² ≥ 0.8**, while the terminal estimates for that process grew **< 25 %** of the heap growth | warning |
 | `unattributed-growth` | Measured total minus all terminal estimates grows **> 50 MB/h** (same windowed-minimum + fit method) over 6 h | warning |
 | `above-typical` | Total (measured + approximate) above the **p75 + 15 %** of the last 10 completed runs at the same uptime bucket (1 h buckets) for **30 min**. Requires **≥ 3** prior runs that reached that uptime | notice |
@@ -284,6 +326,22 @@ Must pass the ai-14all-ux-design conformance checklist in dark, light, warm and 
   - TDD;
   - rules and thinning as pure unit tests with synthetic sample sequences (each rule: fires, does not
     fire on a near-miss, resolves);
+  - required regression cases:
+    - **adopted mirror counted once:** one live adopted session held by both `TerminalService` and
+      the catalog yields one mirror record and one estimate, and no `count-mismatch`. The adopted-only
+      post-exit case (catalog still draining) likewise yields one record and no mismatch;
+    - **missing renderer entry:** an eligible id in `expectedTerminalSessionIds` with no registry
+      entry for 10 minutes opens `count-mismatch`, with the id in the evidence;
+    - **lazy/restoring session:** a `restarting` session with `terminalSessionId: null` and no entry
+      never opens `count-mismatch`;
+    - **sleep/resume:** a run with open findings, then a one-hour suspend, then resumed samples with
+      the same `appRunId`, stays one continuous run. Its findings stay open (not resolved by the
+      sleep), streaks restart after the gap, and the heap-trend slope over awake uptime is unchanged;
+    - **crash inference:** a run without `run-end` ends (crashed) only when a newer `appRunId`
+      arrives;
+    - **resize within a bucket:** samples of 10 000 × 80 and then 4 000 × 200 for one terminal in one
+      30-minute bucket thin to `estFirst = estLast = estMin = estMax = 9.6 MB`. The historical table
+      and chart over the aggregate never show the 24 MB that `rowsMax × colsLast` would give;
   - e2e: memory view renders with samples, badge lights on a seeded critical finding and clears on
     acknowledge, `memory-warnings.jsonl` gets the open line.
 - Any task touching more than 3 files is split (user rule).
@@ -322,13 +380,32 @@ Must pass the ai-14all-ux-design conformance checklist in dark, light, warm and 
      approximate in the UI only.
    - `heap-trend` and `unattributed-growth` use main and renderer only (measured every sample), so the
      5-minute footprint cadence can never cause step changes there.
-5. **Run end.**
-   - A graceful quit writes an `app.memory.run-end` observation.
-   - A run is also ended when a sample with a new `appRunId` arrives, or when there have been no
-     samples for 10 min while capture is on (treated as a crash).
+5. **Run end, suspension and gaps.** A run is one launch: it ends only when that process ends.
+   Missing samples alone never end a run.
+   - **Run end** happens only when:
+     - a graceful quit writes an `app.memory.run-end` observation; or
+     - an observation with a **newer `appRunId`** arrives and the previous run has no `run-end`. That
+       run is marked **crashed**, ending at its last sample.
+   - A run with neither is **open**, however long it has been silent. Samples that later arrive with
+     its `appRunId` simply continue it.
+   - **Suspend/resume.** Main subscribes to `powerMonitor` `suspend` / `resume`, like
+     `AppFocusCollector` does, and produces `app.memory.suspend` and `app.memory.resume` observations
+     (same `appRunId`). The suspended interval is recorded with the run.
+   - **Gaps.** Two consecutive samples more than **90 s** apart form a gap, whatever the cause (sleep,
+     capture turned off, a stalled sampler). A gap:
+     - **resets every duration-based streak**: the 3-sample `orphan-terminal` streak, the 10-minute
+       `count-mismatch`, the 30-minute `above-typical`, the 5-minute `absolute-ceiling`, and the
+       30-minute false-condition that resolves a finding. Each restarts from the first sample after the
+       gap, so it never counts silent time as time the condition held, or as time it was false;
+     - **does not resolve** any open finding and does not end the run;
+     - for `heap-trend` and `unattributed-growth`, the fit's time axis is **awake uptime** (wall time
+       minus suspended intervals), so sleep does not flatten or steepen the slope. The 6-hour window is
+       measured in awake uptime. Gaps that are not suspensions stay on the axis as missing windows.
    - At run end, all of that run's open findings resolve.
-   - Runs whose sampling has gaps covering more than 10 % of their uptime are left out of the
-     `above-typical` baseline. Crashed runs count up to their last sample.
+   - **`above-typical` baseline:** uptime buckets use awake uptime. Suspended time counts as neither
+     uptime nor a gap. Runs whose **non-suspended** sampling gaps cover more than 10 % of their awake
+     uptime are left out of the baseline. Crashed runs count up to their last sample. Open runs other
+     than the current one are not "completed" and are excluded.
 6. **Rule state survives worker restarts.**
    - On start, the worker rebuilds rule state from the database: open findings from
      `memory_findings`, plus the last 6 h of raw samples (raw samples are kept 24 h, so the history is
