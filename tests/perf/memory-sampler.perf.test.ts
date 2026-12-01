@@ -31,8 +31,8 @@ describe("MemorySampler perf", () => {
 				produced++;
 			},
 			getAppMetrics: () => [],
-			getMainMemory: () => ({
-				privateBytes: 1,
+			readMainPrivateBytes: async () => 1,
+			getMainHeap: () => ({
 				heapUsed: 1,
 				heapTotal: 1,
 				external: 1,
@@ -51,6 +51,8 @@ describe("MemorySampler perf", () => {
 			onMonitor: () => undefined,
 		});
 		sampler.start();
+		// The private-bytes read is async; let the first one settle.
+		await new Promise((r) => setTimeout(r, 0));
 		const durations: number[] = [];
 		for (let i = 0; i < 50; i++) {
 			const t0 = performance.now();
