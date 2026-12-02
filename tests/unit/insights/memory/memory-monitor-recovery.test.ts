@@ -522,6 +522,15 @@ describe("createMemoryMonitor — restart after a renderer pause longer than the
 			.flatMap((x) => x.sampleTs)
 			.sort((x, y) => x - y);
 
+	/** Marker and window commit together or not at all. */
+	function expectMarkedIffWindowed(w: Worker, lateTs: number): void {
+		const row = w.db
+			.prepare("SELECT value FROM meta WHERE key = ?")
+			.get(`memory_rule_state:${RUN}`) as { value: string };
+		const { rebuildFrom } = JSON.parse(row.value) as { rebuildFrom: unknown };
+		expect(rebuildFrom === lateTs).toBe(windowTs(w).includes(lateTs));
+	}
+
 	it.each([
 		[
 			"its invalidation write failed and its rebuild threw",
@@ -548,14 +557,38 @@ describe("createMemoryMonitor — restart after a renderer pause longer than the
 					// The worker core reports a throw; the restart below recovers.
 				}
 				for (const r of restore) r();
-				// Marker and window commit together or not at all.
-				const marker = b0.db
-					.prepare("SELECT value FROM meta WHERE key = ?")
-					.get(`memory_rule_state:${RUN}`) as { value: string };
-				const rebuildFrom = (
-					JSON.parse(marker.value) as { rebuildFrom: unknown }
-				).rebuildFrom;
-				expect(rebuildFrom === lateTs).toBe(windowTs(b0).includes(lateTs));
+				expectMarkedIffWindowed(b0, lateTs);
+			});
+			await flush();
+			expect(mismatchLines(a).map((l) => [l.event, l.ts])).toEqual([
+				["open", openTs],
+			]);
+			expect(transitions(b)).toEqual(transitions(a));
+			expect(listFindings(b.db, RUN)).toEqual(listFindings(a.db, RUN));
+			expect(windowTs(b).filter((ts) => ts === lateTs)).toHaveLength(1);
+			expect(windowTs(b)).toEqual(windowTs(a));
+		},
+	);
+
+	it.each([
+		["threw", []],
+		["could not save its marker and threw", ["INSERT INTO meta"]],
+	])(
+		"recovers a late sample once when the boot that reconciled it %s",
+		async (_name, prefixes) => {
+			let lateTs = 0;
+			const { a, b, openTs } = lateRun((b0, late) => {
+				lateTs = late.eventTs!;
+				b0.db.transaction(() => insertObservation(b0.db, late))();
+				// The restart merges the sample into its window, then its engine
+				// rebuild throws; the next restart must still rebuild from before it.
+				const restore = [...prefixes, "SELECT 1 FROM observations o"].map((p) =>
+					failPrepare(b0.db, p),
+				);
+				expect(() => startWorker(b0)).toThrow("injected");
+				for (const r of restore) r();
+				expectMarkedIffWindowed(b0, lateTs);
+				expect(windowTs(b0).includes(lateTs)).toBe(prefixes.length === 0);
 			});
 			await flush();
 			expect(mismatchLines(a).map((l) => [l.event, l.ts])).toEqual([
