@@ -24,7 +24,12 @@ interface Loaded {
 	findings: InsightsMemoryFinding[];
 	typical: MemoryTypicalEntry[];
 	baselineBytes: number;
+	runGrowth: RunGrowth;
 }
+
+export type RunGrowth = { terminals: number; notAttributed: number };
+
+const NO_GROWTH: RunGrowth = { terminals: 0, notAttributed: 0 };
 
 const INITIAL: Loaded = {
 	status: "loading",
@@ -35,6 +40,7 @@ const INITIAL: Loaded = {
 	findings: [],
 	typical: [],
 	baselineBytes: 0,
+	runGrowth: NO_GROWTH,
 };
 
 export interface MemoryViewData {
@@ -50,6 +56,8 @@ export interface MemoryViewData {
 	typical: MemoryTypicalEntry[];
 	/** Reference line for an empty Electron app, from the series read (0 until loaded). */
 	baselineBytes: number;
+	/** First-to-latest growth over the whole selected run, whatever the range. */
+	runGrowth: RunGrowth;
 	ack: (findingId: string) => Promise<boolean>;
 	captureOn: boolean;
 }
@@ -122,6 +130,7 @@ export function useMemoryViewData(): MemoryViewData {
 					findings: findings.ok ? findings.data : [],
 					typical: typical.ok ? typical.data : [],
 					baselineBytes: series.data.baselineBytes,
+					runGrowth: series.data.runGrowth,
 				});
 			} catch {
 				if (!cancelled) setLoaded((prev) => ({ ...prev, status: "error" }));
@@ -169,6 +178,7 @@ export function useMemoryViewData(): MemoryViewData {
 		findings: loaded.findings,
 		typical: loaded.typical,
 		baselineBytes: loaded.baselineBytes,
+		runGrowth: loaded.runGrowth,
 		ack,
 		captureOn,
 	};
