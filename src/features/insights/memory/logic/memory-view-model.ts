@@ -34,7 +34,8 @@ export interface MemoryTiles {
  * `typical` is the per-hour list the data hook fetches (hours 0..current);
  * the entry whose hour equals floor(awakeMs / 1h) is the band for the current
  * uptime (null when that bucket has no band). `terminalCount` is the number of
- * terminals held, from the terminal table.
+ * terminals held, from the terminal table. `runGrowth` is the whole run's
+ * first-to-latest growth from the series read: the points may be a range slice.
  */
 export function buildMemoryTiles(
 	points: InsightsMemoryPoint[],
@@ -42,8 +43,8 @@ export function buildMemoryTiles(
 	typical: MemoryTypicalEntry[],
 	terminalCount = 0,
 	awakeMs = 0,
+	runGrowth: MemoryTiles["growth"] = { terminals: 0, notAttributed: 0 },
 ): MemoryTiles {
-	const first = points[0];
 	const last = points[points.length - 1];
 	const hour = Math.floor(awakeMs / 3_600_000);
 	const band = typical.find((entry) => entry?.hour === hour) ?? null;
@@ -56,11 +57,7 @@ export function buildMemoryTiles(
 			count: terminalCount,
 			share: last && last.total > 0 ? last.terminalsEst / last.total : 0,
 		},
-		growth: {
-			terminals: first && last ? last.terminalsEst - first.terminalsEst : 0,
-			notAttributed:
-				first && last ? last.notAttributed - first.notAttributed : 0,
-		},
+		growth: runGrowth,
 		findings: {
 			critical: open.filter((f) => f.severity === "critical").length,
 			warning: open.filter((f) => f.severity === "warning").length,

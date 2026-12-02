@@ -105,6 +105,7 @@ describe("buildMemoryTiles", () => {
 			[null, { hour: 1, p25: 1, p75: 2, runs: 4 }],
 			0,
 			1.5 * 3_600_000,
+			{ terminals: 200 * MB, notAttributed: 400 * MB },
 		);
 		expect(tiles.nowBytes).toBe(1600 * MB);
 		expect(tiles.typical).toEqual({ p25: 1, p75: 2 });
@@ -118,6 +119,13 @@ describe("buildMemoryTiles", () => {
 			notAttributed: 400 * MB,
 		});
 		expect(tiles.findings).toEqual({ critical: 1, warning: 2, notice: 1 });
+	});
+
+	it("takes growth from the run, not from the ranged points", () => {
+		// The points are a 1h slice; the run grew 400 MB / 50 MB overall.
+		const runGrowth = { terminals: 400 * MB, notAttributed: 50 * MB };
+		const tiles = buildMemoryTiles(points, [], [], 0, 0, runGrowth);
+		expect(tiles.growth).toEqual(runGrowth);
 	});
 
 	it("selects the band for the floor awake hour only", () => {

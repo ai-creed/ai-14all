@@ -227,6 +227,7 @@ export function MemoryView({
 			data.typical,
 			table.filter((row) => row.held).length,
 			run?.awakeMs ?? 0,
+			data.runGrowth,
 		);
 		content = (
 			<>
