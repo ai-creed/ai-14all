@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { getMeta, setMeta } from "../store/meta.js";
 import {
 	insertObservation,
 	type ObservationInput,
@@ -27,6 +28,7 @@ import {
 	createRuleEngine,
 	findingId,
 	type EngineSampleInput,
+	type EngineStateSnapshot,
 	type Finding,
 	type MemoryStatus,
 	type Transition,
@@ -47,7 +49,10 @@ import {
 	type WindowInput,
 } from "./trend-windows.js";
 
-/** Streaks and resolve timers never need more than 30 min; 60 min is the replay span. */
+/**
+ * A late sample older than this reaches rule state only through the trend
+ * windows it changes; it is also the spacing of rule-state checkpoints.
+ */
 const RESTORE_MS = 3_600_000;
 const HOUR_MS = 3_600_000;
 const MARKERS: Record<string, RunEvent["kind"]> = {
@@ -61,6 +66,12 @@ const EMPTY_CONTEXT: TransitionContext = {
 	mainMB: 0,
 	sessions: 0,
 	rendererStale: false,
+};
+const EMPTY_STATE: EngineStateSnapshot = {
+	asOfTs: null,
+	streaks: [],
+	falseTimers: [],
+	context: EMPTY_CONTEXT,
 };
 const KIND_LIST = MEMORY_KINDS.map((k) => `'${k}'`).join(",");
 const EVENT_KINDS =
@@ -87,6 +98,26 @@ interface RunState {
 	probeFailureLogged: boolean;
 	ended: boolean;
 	typical: Map<number, EngineSampleInput["typical"]>;
+	/**
+	 * Durable rule state (see saveCheckpoints): at most an anchor taken at least
+	 * RESTORE_MS before the newest sample, then a pivot, oldest first.
+	 */
+	checkpoints: EngineStateSnapshot[];
+	/** Checkpoints from this ts on lack a late sample until the engine is rebuilt. */
+	rebuildFrom: number;
+	/**
+	 * Oldest stored sample boot found in no persisted window: never applied, or
+	 * in the in-progress window, so the checkpoints may lack it.
+	 */
+	unappliedFrom: number;
+}
+
+function asOf(c: EngineStateSnapshot): number {
+	return c.asOfTs ?? Number.NEGATIVE_INFINITY;
+}
+
+function ruleStateKey(runId: string): string {
+	return `memory_rule_state:${runId}`;
 }
 
 function newRun(id: string, firstTs: number, startIndex = 0): RunState {
@@ -103,6 +134,9 @@ function newRun(id: string, firstTs: number, startIndex = 0): RunState {
 		probeFailureLogged: false,
 		ended: false,
 		typical: new Map(),
+		checkpoints: [EMPTY_STATE],
+		rebuildFrom: Number.POSITIVE_INFINITY,
+		unappliedFrom: Number.POSITIVE_INFINITY,
 	};
 }
 
@@ -133,6 +167,8 @@ export function createMemoryMonitor(deps: {
 	let lastStatus: string | null = null;
 	/** `worker` monitor lines already written, keyed by run and message. */
 	const workerLines = new Set<string>();
+	/** Runs whose rule-state write failure is already logged. */
+	const stateWriteLogged = new Set<string>();
 	/** Test-seeded findings: outside the rule engine, open until acked or run end. */
 	let seeded: Finding[] = [];
 
@@ -381,6 +417,98 @@ export function createMemoryMonitor(deps: {
 		log.append({ ts: deps.now(), event: "monitor", appRunId, detail });
 	}
 
+	// ---- durable rule state ----------------------------------------------
+
+	function readRuleState(runId: string): {
+		checkpoints: EngineStateSnapshot[];
+		rebuildFrom: number;
+	} {
+		const none = { checkpoints: [], rebuildFrom: Number.POSITIVE_INFINITY };
+		try {
+			const raw = getMeta(db, ruleStateKey(runId));
+			if (raw === null) return none;
+			const parsed = JSON.parse(raw) as {
+				checkpoints?: EngineStateSnapshot[];
+				rebuildFrom?: number | null;
+			};
+			if (!Array.isArray(parsed.checkpoints)) return none;
+			return {
+				checkpoints: parsed.checkpoints,
+				rebuildFrom: parsed.rebuildFrom ?? Number.POSITIVE_INFINITY,
+			};
+		} catch {
+			return none;
+		}
+	}
+
+	function ruleStateWriteFailed(runId: string, e: unknown): void {
+		if (stateWriteLogged.has(runId)) return;
+		stateWriteLogged.add(runId);
+		monitorLine(runId, {
+			source: "worker",
+			message: `rule state not saved: ${e instanceof Error ? e.message : String(e)}`,
+		});
+	}
+
+	/**
+	 * One small upsert, post-commit. Best-effort: on failure boot falls back to
+	 * an older checkpoint or the RESTORE_MS replay.
+	 */
+	function saveCheckpoints(run: RunState): void {
+		const rebuildFrom = Number.isFinite(run.rebuildFrom)
+			? run.rebuildFrom
+			: null;
+		try {
+			setMeta(
+				db,
+				ruleStateKey(run.id),
+				JSON.stringify({ v: 1, checkpoints: run.checkpoints, rebuildFrom }),
+			);
+		} catch (e) {
+			ruleStateWriteFailed(run.id, e);
+		}
+	}
+
+	function dropCheckpoints(runId: string): void {
+		try {
+			db.prepare("DELETE FROM meta WHERE key = ?").run(ruleStateKey(runId));
+		} catch (e) {
+			ruleStateWriteFailed(runId, e);
+		}
+	}
+
+	/** Moves the pivot to the anchor slot once it is RESTORE_MS old; true when changed. */
+	function advanceCheckpoints(run: RunState, ts: number): boolean {
+		const pivot = run.checkpoints.at(-1);
+		if (pivot && asOf(pivot) > ts - RESTORE_MS) return false;
+		run.checkpoints = pivot ? [pivot, engine.snapshot()] : [engine.snapshot()];
+		return true;
+	}
+
+	/** True while every sample after `c` is still stored raw (not thinned). */
+	function rawSince(runId: string, c: EngineStateSnapshot): boolean {
+		const since = c.asOfTs ?? Number.MIN_SAFE_INTEGER;
+		const row = db
+			.prepare(
+				`SELECT 1 FROM observations o, json_each(o.payload, '$.sampleTs') j
+				WHERE o.kind = 'app.memory.agg' AND o.app_run_id = ?
+				AND o.event_ts > ? AND j.value > ? LIMIT 1`,
+			)
+			.get(runId, since - MEMORY_RULES.aggBucketMs, since);
+		return row === undefined;
+	}
+
+	/**
+	 * The newest checkpoint a rebuild for a sample at `lateTs` can start from:
+	 * taken before it, or for a sample older than RESTORE_MS (which moves only
+	 * trend windows) the anchor. Null when none is usable.
+	 */
+	function baseFor(run: RunState, lateTs: number): EngineStateSnapshot | null {
+		const limit = Math.max(lateTs - 1, run.newestTs - RESTORE_MS);
+		const base = run.checkpoints.filter((c) => asOf(c) <= limit).at(-1);
+		return base && rawSince(run.id, base) ? base : null;
+	}
+
 	// ---- run state ------------------------------------------------------
 
 	/** Rebuilds a run from the DB, applying every stored sample no window holds. */
@@ -412,6 +540,7 @@ export function createMemoryMonitor(deps: {
 		const missing = rawSamples(runId).filter(
 			(s) => s.ts !== skipTs && !run.applied.has(s.ts),
 		);
+		if (missing.length > 0) run.unappliedFrom = missing[0]!.ts;
 		for (const s of missing.filter((m) => m.ts > lastEnd)) {
 			addToWindows(
 				run,
@@ -435,21 +564,29 @@ export function createMemoryMonitor(deps: {
 	}
 
 	/**
-	 * Engine rebuild from open findings plus the last 60 min of stored samples,
-	 * in ts order. Silent, unless `evaluateNewest`: then the newest sample is
-	 * evaluated live, so a late sample that completes a streak opens it once
-	 * (findings already open or resolved are not re-emitted).
+	 * Engine rebuild from open findings plus the newest checkpoint that predates
+	 * `lateTs` (the oldest sample it may lack), then every stored sample after
+	 * that checkpoint, in ts order. Without a usable checkpoint it replays the
+	 * last RESTORE_MS from empty state. The rebuilt checkpoints are saved.
+	 * Silent, unless `evaluateNewest`: then the newest sample is evaluated live,
+	 * so a late sample that completes a streak opens it once (findings already
+	 * open or resolved are not re-emitted).
 	 */
 	function restoreEngine(
 		run: RunState,
 		skipTs: number | null = null,
 		evaluateNewest = false,
+		lateTs = Number.POSITIVE_INFINITY,
 	): void {
 		const { tracker, gaps } = freshTracker(run.id, skipTs);
 		run.tracker = tracker;
+		const base = baseFor(run, Math.min(lateTs, run.rebuildFrom));
+		const since = base ? asOf(base) : run.newestTs - RESTORE_MS;
 		const recent = new Map<number, RawSample>();
-		for (const s of rawSamples(run.id, run.newestTs - RESTORE_MS)) {
-			if (run.applied.has(s.ts)) recent.set(s.ts, s);
+		for (const s of rawSamples(run.id, since)) {
+			if (run.applied.has(s.ts) && !(base && s.ts <= since)) {
+				recent.set(s.ts, s);
+			}
 		}
 		const replay = [...recent.values()]
 			.sort((a, b) => a.ts - b.ts)
@@ -465,9 +602,17 @@ export function createMemoryMonitor(deps: {
 		seeded = open.filter((f) => f.evidence.seeded === true);
 		const owned = open.filter((f) => f.evidence.seeded !== true);
 		const newest = evaluateNewest ? replay.pop() : undefined;
-		engine.restore(owned, replay);
+		engine.restore(owned, replay, base);
+		const transitions = newest ? engine.onSample(newest) : [];
+		// Checkpoints after the base may lack a late sample: drop them and
+		// checkpoint the rebuilt state instead.
+		run.checkpoints = base
+			? run.checkpoints.filter((c) => asOf(c) <= since)
+			: [];
+		advanceCheckpoints(run, run.newestTs);
+		run.rebuildFrom = Number.POSITIVE_INFINITY;
+		saveCheckpoints(run);
 		if (!newest) return;
-		const transitions = engine.onSample(newest);
 		for (const f of engine.open()) upsertFinding(db, f);
 		emit(transitions, newest.ts);
 	}
@@ -476,6 +621,7 @@ export function createMemoryMonitor(deps: {
 		closeInProgress(run);
 		run.ended = true;
 		ended.add(run.id);
+		dropCheckpoints(run.id);
 		for (const f of seeded.filter((x) => x.appRunId === run.id)) {
 			const finding: Finding = { ...f, state: "resolved" };
 			upsertFinding(db, finding);
@@ -518,8 +664,9 @@ export function createMemoryMonitor(deps: {
 		for (const r of runs) {
 			if (ends.get(r.appRunId) === "open") {
 				current = loadRun(r.appRunId, r.firstTs, skipTs);
+				Object.assign(current, readRuleState(r.appRunId));
 				engine = createRuleEngine({ appRunId: r.appRunId });
-				restoreEngine(current, skipTs);
+				restoreEngine(current, skipTs, false, current.unappliedFrom);
 				continue;
 			}
 			ended.add(r.appRunId);
@@ -544,6 +691,7 @@ export function createMemoryMonitor(deps: {
 			)
 			.get(runId);
 		if (hasRaw) closeInProgress(loadRun(runId, firstTs, null));
+		dropCheckpoints(runId);
 		for (const f of open) {
 			const finding: Finding = { ...f, state: "resolved" };
 			upsertFinding(db, finding);
@@ -564,18 +712,36 @@ export function createMemoryMonitor(deps: {
 		const transitions = engine.onSample(engineInput());
 		for (const f of engine.open()) upsertFinding(db, f);
 		emit(transitions, s.ts);
+		if (advanceCheckpoints(run, s.ts)) saveCheckpoints(run);
 		maybeProbe(run, s);
 	}
 
 	function applyLate(run: RunState, s: RawSample): void {
+		// Durable before the window merge: if the rebuild below never runs, the
+		// next boot still knows which checkpoints lack this sample.
+		if (
+			s.ts < run.rebuildFrom &&
+			run.checkpoints.some((c) => asOf(c) >= s.ts)
+		) {
+			run.rebuildFrom = s.ts;
+			saveCheckpoints(run);
+		}
 		const changed = mergeLate(
 			run,
 			inputs(run, s, false, run.tracker.awakeAt(s.ts)).window,
 		);
-		if (s.ts >= run.newestTs - RESTORE_MS) restoreEngine(run, null, true);
+		if (s.ts >= run.newestTs - RESTORE_MS) {
+			restoreEngine(run, null, true, s.ts);
+		}
 		// Older than the replay: only a trend window it changed can move rule
 		// state, so rebuild silently to match what a reboot would compute.
-		else if (changed && inTrendHorizon(run, changed)) restoreEngine(run);
+		else if (changed && inTrendHorizon(run, changed)) {
+			restoreEngine(run, null, false, s.ts);
+		} else if (run.rebuildFrom === s.ts) {
+			// No rule state moved, so the checkpoints still hold.
+			run.rebuildFrom = Number.POSITIVE_INFINITY;
+			saveCheckpoints(run);
+		}
 	}
 
 	function inTrendHorizon(run: RunState, w: AppMemoryWindow): boolean {

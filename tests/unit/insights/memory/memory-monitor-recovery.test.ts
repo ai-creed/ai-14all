@@ -19,7 +19,7 @@ import {
 	type ObservationInput,
 } from "../../../../services/insights/store/observations.js";
 import { migrate } from "../../../../services/insights/store/schema.js";
-import { sampleFixture } from "./fixtures.js";
+import { rendererPartFixture, sampleFixture } from "./fixtures.js";
 
 const T0 = 1_700_000_000_000;
 const S = 30_000;
@@ -352,5 +352,169 @@ describe("createMemoryMonitor — late sample older than the replay span", () =>
 		expect(heapLines(b)).toEqual(heapLines(a));
 		expect(lines(b)).toEqual(lines(a));
 		expect(listFindings(b.db, RUN)).toEqual(listFindings(a.db, RUN));
+	});
+});
+
+/** Sample `i` with renderer evidence: `term-2` expected but missing when `mismatch`. */
+function rendererObs(
+	i: number,
+	opts: { mismatch: boolean; stale: boolean },
+): ObservationInput {
+	const expected = [
+		{ terminalSessionId: "term-1", processSessionId: "proc-1" },
+	];
+	if (opts.mismatch) {
+		expected.push({ terminalSessionId: "term-2", processSessionId: "proc-2" });
+	}
+	return {
+		...rampObs(i),
+		payload: sampleFixture({
+			rendererStale: opts.stale,
+			mainWindow: rendererPartFixture({ expected }),
+		}),
+	};
+}
+
+const mismatchLines = (w: Worker) =>
+	lines(w).filter(
+		(l) => l.rule === "count-mismatch" && l.process === "renderer",
+	);
+
+describe("createMemoryMonitor — restart after a renderer pause longer than the replay span", () => {
+	const STALE = 240; // 2 h of stale 30-s samples, no gap
+
+	/** Delivers `phases` to both workers, rebooting `b` before the last phase. */
+	function paired(
+		phases: Array<{ n: number; mismatch: boolean; stale: boolean }>,
+	) {
+		const a = startWorker();
+		let b = startWorker();
+		let i = 0;
+		phases.forEach((phase, p) => {
+			if (p === phases.length - 1) b = startWorker(b);
+			for (let k = 0; k < phase.n; k += 1, i += 1) {
+				deliver(a, rendererObs(i, phase));
+				deliver(b, rendererObs(i, phase));
+			}
+		});
+		return { a, b, lastTs: T0 + (i - 1) * S };
+	}
+
+	it("keeps a paused count-mismatch streak: both open at the same sample", async () => {
+		const { a, b, lastTs } = paired([
+			{ n: 19, mismatch: true, stale: false }, // 9 evaluated minutes
+			{ n: STALE, mismatch: true, stale: true },
+			{ n: 2, mismatch: true, stale: false }, // 1 fresh minute
+		]);
+		await flush();
+		expect(mismatchLines(a).map((l) => [l.event, l.ts])).toEqual([
+			["open", lastTs],
+		]);
+		expect(mismatchLines(b)).toEqual(mismatchLines(a));
+		expect(lines(b)).toEqual(lines(a));
+		expect(listFindings(b.db, RUN)).toEqual(listFindings(a.db, RUN));
+	});
+
+	it("keeps a paused false timer: both resolve at the same sample", async () => {
+		const { a, b, lastTs } = paired([
+			{ n: 21, mismatch: true, stale: false }, // opens at 10 min
+			{ n: 59, mismatch: false, stale: false }, // 29 false minutes
+			{ n: STALE, mismatch: false, stale: true },
+			{ n: 2, mismatch: false, stale: false }, // 1 fresh minute
+		]);
+		await flush();
+		expect(mismatchLines(a).map((l) => [l.event, l.ts])).toEqual([
+			["open", T0 + 20 * S],
+			["resolved", lastTs],
+		]);
+		expect(mismatchLines(b)).toEqual(mismatchLines(a));
+		expect(lines(b)).toEqual(lines(a));
+		expect(listFindings(b.db, RUN)).toEqual(listFindings(a.db, RUN));
+	});
+
+	/**
+	 * 9 fresh mismatch minutes, then a stale pause holding one fresh sample
+	 * that arrives late (before the pivot checkpoint, inside the replay span),
+	 * then fresh samples: the late sample's 30 s complete the 10 minutes at
+	 * the first fresh sample. The pause ends in a later window than the pivot,
+	 * so a boot cannot recover the late sample from the in-progress window.
+	 * `b` reaches the restart via `lateInto`.
+	 */
+	function lateRun(lateInto: (b: Worker, late: ObservationInput) => void) {
+		const LATE = 19 + STALE - 25;
+		const END = 19 + STALE + 20;
+		const phase = (i: number) => ({
+			mismatch: true,
+			stale: i >= 19 && i < END && i !== LATE,
+		});
+		const a = startWorker();
+		const b0 = startWorker();
+		for (let i = 0; i < END; i += 1) {
+			if (i === LATE) continue;
+			deliver(a, rendererObs(i, phase(i)));
+			deliver(b0, rendererObs(i, phase(i)));
+		}
+		deliver(a, rendererObs(LATE, phase(LATE)));
+		lateInto(b0, rendererObs(LATE, phase(LATE)));
+		const b = startWorker(b0);
+		for (let i = END; i < END + 2; i += 1) {
+			deliver(a, rendererObs(i, phase(i)));
+			deliver(b, rendererObs(i, phase(i)));
+		}
+		return { a, b, openTs: T0 + END * S };
+	}
+
+	it("keeps a paused streak through a late sample rebuild", async () => {
+		const { a, b, openTs } = lateRun(deliver);
+		await flush();
+		expect(mismatchLines(a).map((l) => [l.event, l.ts])).toEqual([
+			["open", openTs],
+		]);
+		expect(lines(b)).toEqual(lines(a));
+		expect(listFindings(b.db, RUN)).toEqual(listFindings(a.db, RUN));
+	});
+
+	it("applies a late sample committed but never applied before the restart", async () => {
+		const { a, b } = lateRun((b0, late) => {
+			b0.db.transaction(() => insertObservation(b0.db, late))();
+		});
+		await flush();
+		expect(mismatchLines(a)).toHaveLength(1);
+		expect(lines(b)).toEqual(lines(a));
+	});
+
+	it("rebuilds from before a late sample whose engine rebuild threw", async () => {
+		const { a, b } = lateRun((b0, late) => {
+			const prepare = b0.db.prepare.bind(b0.db);
+			b0.db.prepare = ((sql: string) => {
+				// The checkpoint lookup runs after the window merge.
+				if (sql.includes("json_each")) throw new Error("rebuild failed");
+				return prepare(sql);
+			}) as typeof b0.db.prepare;
+			expect(() => deliver(b0, late)).toThrow("rebuild failed");
+			b0.db.prepare = prepare;
+		});
+		await flush();
+		expect(mismatchLines(a)).toHaveLength(1);
+		expect(lines(b)).toEqual(lines(a));
+	});
+
+	it("a failed rule-state write logs one monitor line and capture continues", async () => {
+		const w = startWorker();
+		w.db.exec(
+			"CREATE TRIGGER meta_fail BEFORE INSERT ON meta BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+		);
+		for (let i = 0; i < 19 + STALE + 2; i += 1) {
+			const phase = { mismatch: true, stale: i >= 19 && i < 19 + STALE };
+			expect(() => deliver(w, rendererObs(i, phase))).not.toThrow();
+		}
+		await flush();
+		expect(mismatchLines(w).map((l) => l.event)).toEqual(["open"]);
+		const monitor = lines(w).filter((l) => l.event === "monitor");
+		expect(monitor).toHaveLength(1);
+		expect(monitor[0]!.detail).toMatchObject({ source: "worker" });
+		expect(String((monitor[0]!.detail as { message: string }).message)).toMatch(
+			/rule state not saved: disk full/,
+		);
 	});
 });
