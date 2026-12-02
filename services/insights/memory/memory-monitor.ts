@@ -8,6 +8,7 @@ import {
 	loadOpenFindings,
 	upsertFinding,
 } from "./findings-store.js";
+import { footprintCarry } from "./footprint-carry.js";
 import type { runFootprint } from "./footprint-probe.js";
 import {
 	AppMemoryWindowPayload,
@@ -181,16 +182,12 @@ export function createMemoryMonitor(deps: {
 		return { tracker, gaps };
 	}
 
-	/**
-	 * The latest successful probe before `ts`. With `processes`, an entry is
-	 * kept only while its pid has the creation time it had when probed.
-	 */
+	/** The carry a sample at `ts` with `processes` receives (see footprint-carry.ts). */
 	function carryAt(
 		runId: string,
 		ts: number,
-		processes: ProcessMetric[] | null,
+		processes: readonly ProcessMetric[],
 	): FootprintCarry {
-		const carry: FootprintCarry = new Map();
 		const row = db
 			.prepare(
 				`SELECT event_ts, payload FROM observations
@@ -199,30 +196,11 @@ export function createMemoryMonitor(deps: {
 				ORDER BY event_ts DESC LIMIT 1`,
 			)
 			.get(runId, ts) as { event_ts: number; payload: string } | undefined;
-		if (!row) return carry;
-		const fp = JSON.parse(row.payload) as AppMemoryFootprint;
-		let probed: Map<number, number> | null = null;
-		if (processes) {
-			const at = db
-				.prepare(
-					"SELECT payload FROM observations WHERE kind = 'app.memory' AND app_run_id = ? AND event_ts = ?",
-				)
-				.get(runId, row.event_ts) as { payload: string } | undefined;
-			// Without the probed sample the pids cannot be verified.
-			if (!at) return carry;
-			const probedSample = JSON.parse(at.payload) as AppMemory;
-			probed = new Map(
-				probedSample.processes.map((p) => [p.pid, p.creationTime]),
-			);
-		}
-		for (const r of fp.results) {
-			if (processes && probed) {
-				const live = processes.find((p) => p.pid === r.pid);
-				if (!live || probed.get(r.pid) !== live.creationTime) continue;
-			}
-			carry.set(r.pid, { bytes: r.footprintBytes, measuredAt: row.event_ts });
-		}
-		return carry;
+		const probe = row && {
+			ts: row.event_ts,
+			results: (JSON.parse(row.payload) as AppMemoryFootprint).results,
+		};
+		return footprintCarry(probe ?? null, ts, processes);
 	}
 
 	function typicalFor(
@@ -615,11 +593,15 @@ export function createMemoryMonitor(deps: {
 					payload: {
 						v: 1,
 						results: outcome.ok
-							? outcome.results.map((r) => ({
-									pid: r.pid,
-									type: procs.find((p) => p.pid === r.pid)?.type ?? "Unknown",
-									footprintBytes: r.footprintBytes,
-								}))
+							? outcome.results.map((r) => {
+									const proc = procs.find((p) => p.pid === r.pid);
+									return {
+										pid: r.pid,
+										type: proc?.type ?? "Unknown",
+										footprintBytes: r.footprintBytes,
+										...(proc && { creationTime: proc.creationTime }),
+									};
+								})
 							: [],
 						failed: !outcome.ok,
 					},
@@ -697,9 +679,7 @@ export function createMemoryMonitor(deps: {
 		},
 		hourly(): void {
 			if (deps.readOnly) return;
-			const result = thinMemory(db, deps.now(), (runId, ts) =>
-				carryAt(runId, ts, null),
-			);
+			const result = thinMemory(db, deps.now(), carryAt);
 			if (result.failed > 0) {
 				monitorLine(current?.id ?? "", {
 					source: "worker",

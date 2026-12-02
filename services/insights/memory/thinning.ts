@@ -315,7 +315,11 @@ export function isRepresented(
 export function thinMemory(
 	db: Database.Database,
 	nowMs: number,
-	carryFor: (appRunId: string, ts: number) => FootprintCarry,
+	carryFor: (
+		appRunId: string,
+		ts: number,
+		processes: AppMemory["processes"],
+	) => FootprintCarry,
 ): ThinResult {
 	const eligibleEnd = bucketStartOf(nowMs - MEMORY_RULES.rawRetentionMs);
 	const rows = db
@@ -363,7 +367,7 @@ export function thinMemory(
 				agg,
 				sample,
 				row.event_ts,
-				carryFor(appRunId, row.event_ts),
+				carryFor(appRunId, row.event_ts, sample.processes),
 			);
 			merged += 1;
 		}

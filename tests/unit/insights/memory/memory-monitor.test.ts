@@ -9,6 +9,7 @@ import { listFindings } from "../../../../services/insights/memory/findings-stor
 import { createMemoryMonitor } from "../../../../services/insights/memory/memory-monitor.js";
 import type {
 	AppMemory,
+	AppMemoryAgg,
 	AppMemoryWindow,
 } from "../../../../services/insights/memory/memory-payloads.js";
 import type { MemoryStatus } from "../../../../services/insights/memory/rule-engine.js";
@@ -473,6 +474,49 @@ describe("createMemoryMonitor — footprint", () => {
 		const means = windows(h.db, "A").map((w) => w.ruleTotalMean);
 		expect(means[1] - means[0]).toBe(1_000_000_000);
 		expect(means[2]).toBe(means[0]);
+	});
+
+	it("thins a reused pid with its own working set, not the old footprint", async () => {
+		const gpu = (creationTime: number) =>
+			sampleFixture({
+				processes: [
+					...cleanSample().processes,
+					{
+						pid: 300,
+						type: "GPU",
+						serviceName: null,
+						creationTime,
+						workingSetBytes: 50_000_000,
+					},
+				],
+			});
+		const h = harness({
+			footprint: () => ({
+				ok: true,
+				results: [{ pid: 300, footprintBytes: 1_000_000_000 }],
+			}),
+		});
+		feed(h, "A", T0, gpu(3_000));
+		await flush();
+		feed(h, "A", T0 + S, gpu(9_999));
+		h.clock.now = T0 + 2 * DAY;
+		h.monitor.hourly();
+
+		const agg = JSON.parse(
+			(
+				h.db
+					.prepare(
+						"SELECT payload FROM observations WHERE kind = 'app.memory.agg'",
+					)
+					.get() as { payload: string }
+			).payload,
+		) as AppMemoryAgg;
+		expect(agg.samples).toBe(2);
+		expect(agg.totals.total.max).toBe(500_000_000);
+		expect(agg.series.gpu).toMatchObject({
+			max: 50_000_000,
+			measured: false,
+		});
 	});
 });
 
