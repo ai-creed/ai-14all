@@ -499,6 +499,75 @@ describe("createMemoryMonitor — restart after a renderer pause longer than the
 		expect(lines(b)).toEqual(lines(a));
 	});
 
+	/** Makes the next `fail` prepares of SQL starting with `prefix` throw. */
+	function failPrepare(db: Database.Database, prefix: string, fail = 1) {
+		const prepare = db.prepare.bind(db);
+		db.prepare = ((sql: string) => {
+			if (fail > 0 && sql.trimStart().startsWith(prefix)) {
+				fail -= 1;
+				throw new Error(`injected: ${prefix}`);
+			}
+			return prepare(sql);
+		}) as typeof db.prepare;
+		return () => {
+			db.prepare = prepare;
+		};
+	}
+
+	const transitions = (w: Worker) =>
+		lines(w).filter((l) => l.event !== "monitor");
+	/** Every window ts, so a sample held twice or not at all shows. */
+	const windowTs = (w: Worker) =>
+		windows(w.db)
+			.flatMap((x) => x.sampleTs)
+			.sort((x, y) => x - y);
+
+	it.each([
+		[
+			"its invalidation write failed and its rebuild threw",
+			["INSERT INTO meta"],
+		],
+		["its window write failed", ["UPDATE observations SET payload"]],
+		[
+			"its window write failed and its rebuild threw",
+			["UPDATE observations SET payload"],
+		],
+	])(
+		"recovers a late sample once after a restart when %s",
+		async (name, prefixes) => {
+			let lateTs = 0;
+			const { a, b, openTs } = lateRun((b0, late) => {
+				lateTs = late.eventTs!;
+				const restore = prefixes.map((p) => failPrepare(b0.db, p));
+				if (name.includes("rebuild threw")) {
+					restore.push(failPrepare(b0.db, "SELECT 1 FROM observations o"));
+				}
+				try {
+					deliver(b0, late);
+				} catch {
+					// The worker core reports a throw; the restart below recovers.
+				}
+				for (const r of restore) r();
+				// Marker and window commit together or not at all.
+				const marker = b0.db
+					.prepare("SELECT value FROM meta WHERE key = ?")
+					.get(`memory_rule_state:${RUN}`) as { value: string };
+				const rebuildFrom = (
+					JSON.parse(marker.value) as { rebuildFrom: unknown }
+				).rebuildFrom;
+				expect(rebuildFrom === lateTs).toBe(windowTs(b0).includes(lateTs));
+			});
+			await flush();
+			expect(mismatchLines(a).map((l) => [l.event, l.ts])).toEqual([
+				["open", openTs],
+			]);
+			expect(transitions(b)).toEqual(transitions(a));
+			expect(listFindings(b.db, RUN)).toEqual(listFindings(a.db, RUN));
+			expect(windowTs(b).filter((ts) => ts === lateTs)).toHaveLength(1);
+			expect(windowTs(b)).toEqual(windowTs(a));
+		},
+	);
+
 	it("a late sample whose open could not be stored still opens after the restart", async () => {
 		// 9 fresh min, a pause with fresh sample LATE inside it, then a fresh
 		// newest sample: delivered last, LATE completes 10 min at NEWEST.
@@ -587,22 +656,41 @@ describe("createMemoryMonitor — restart after a renderer pause longer than the
 		expect(keys).toEqual([{ key: `memory_rule_state:${RUN}` }]);
 	});
 
-	it("a failed rule-state write logs one monitor line and capture continues", async () => {
-		const w = startWorker();
-		w.db.exec(
+	it("failed rule-state writes log one monitor line per worker; capture continues through a late sample and a restart", async () => {
+		const LATE = 19 + STALE - 25;
+		const END = 19 + STALE + 2;
+		const phase = (i: number) => ({
+			mismatch: true,
+			stale: i >= 19 && i < 19 + STALE && i !== LATE,
+		});
+		const w0 = startWorker();
+		w0.db.exec(
 			"CREATE TRIGGER meta_fail BEFORE INSERT ON meta BEGIN SELECT RAISE(ABORT, 'disk full'); END",
 		);
-		for (let i = 0; i < 19 + STALE + 2; i += 1) {
-			const phase = { mismatch: true, stale: i >= 19 && i < 19 + STALE };
-			expect(() => deliver(w, rendererObs(i, phase))).not.toThrow();
+		for (let i = 0; i < END; i += 1) {
+			if (i === LATE) continue;
+			expect(() => deliver(w0, rendererObs(i, phase(i)))).not.toThrow();
+		}
+		// Its invalidation marker cannot be saved, so the merge is not committed.
+		expect(() => deliver(w0, rendererObs(LATE, phase(LATE)))).not.toThrow();
+		const lateTs = T0 + LATE * S;
+		const held = (w: Worker) =>
+			windows(w.db).flatMap((x) => x.sampleTs.filter((ts) => ts === lateTs));
+		expect(held(w0)).toEqual([]);
+		const w = startWorker(w0);
+		for (let i = END; i < END + 2; i += 1) {
+			expect(() => deliver(w, rendererObs(i, phase(i)))).not.toThrow();
 		}
 		await flush();
+		expect(held(w)).toEqual([lateTs]);
 		expect(mismatchLines(w).map((l) => l.event)).toEqual(["open"]);
-		const monitor = lines(w).filter((l) => l.event === "monitor");
-		expect(monitor).toHaveLength(1);
-		expect(monitor[0]!.detail).toMatchObject({ source: "worker" });
-		expect(String((monitor[0]!.detail as { message: string }).message)).toMatch(
-			/rule state not saved: disk full/,
-		);
+		const messages = lines(w)
+			.filter((l) => l.event === "monitor")
+			.map((l) => (l.detail as { message: string }).message);
+		expect(messages).toEqual([
+			expect.stringMatching(/rule state not saved: disk full/),
+			expect.stringMatching(/late sample not merged: disk full/),
+			expect.stringMatching(/rule state not saved: disk full/),
+		]);
 	});
 });

@@ -348,13 +348,17 @@ export function createMemoryMonitor(deps: {
 		run.windows.push(w);
 	}
 
-	/** Merges a late sample; returns the closed window it changed or created. */
+	/**
+	 * Merges a late sample; returns the closed window it changed or created.
+	 * A closed window is written before memory changes, so a failed write
+	 * leaves the run as it was.
+	 */
 	function mergeLate(
 		run: RunState,
 		input: WindowInput,
 	): AppMemoryWindow | null {
-		run.applied.add(input.ts);
 		if (run.acc.mergeLate(input) === "in-progress") {
+			run.applied.add(input.ts);
 			run.pending.push(input);
 			return null;
 		}
@@ -363,8 +367,9 @@ export function createMemoryMonitor(deps: {
 		);
 		if (i !== -1) {
 			const merged = mergeLateSample(run.windows[i]!, input);
+			if (merged) persistWindow(run.id, merged);
+			run.applied.add(input.ts);
 			if (!merged) return null;
-			persistWindow(run.id, merged);
 			run.windows[i] = merged;
 			return merged;
 		}
@@ -372,6 +377,7 @@ export function createMemoryMonitor(deps: {
 		const index = run.acc.nextIndex();
 		const own = lateSampleWindow(input, index);
 		persistWindow(run.id, own);
+		run.applied.add(input.ts);
 		run.windows.push(own);
 		run.acc = createWindowAccumulator(run.id, index + 1);
 		run.acc.reopen(run.pending);
@@ -435,6 +441,14 @@ export function createMemoryMonitor(deps: {
 		log.append({ ts: deps.now(), event: "monitor", appRunId, detail });
 	}
 
+	/** A `worker` monitor line, once per run and message. */
+	function workerLine(appRunId: string, message: string): void {
+		const key = `${appRunId}\u0000${message}`;
+		if (workerLines.has(key)) return;
+		workerLines.add(key);
+		monitorLine(appRunId, { source: "worker", message });
+	}
+
 	// ---- durable rule state ----------------------------------------------
 
 	/** Empty for a missing row; also `unreadable` when a stored row is unusable. */
@@ -486,20 +500,26 @@ export function createMemoryMonitor(deps: {
 		});
 	}
 
+	/** One small upsert of the run's checkpoints with `rebuildFrom`; throws. */
+	function writeRuleState(run: RunState, rebuildFrom: number): void {
+		setMeta(
+			db,
+			ruleStateKey(run.id),
+			JSON.stringify({
+				v: 1,
+				checkpoints: run.checkpoints,
+				rebuildFrom: Number.isFinite(rebuildFrom) ? rebuildFrom : null,
+			}),
+		);
+	}
+
 	/**
-	 * One small upsert, post-commit. Best-effort: on failure boot falls back to
-	 * an older checkpoint or the RESTORE_MS replay.
+	 * Post-commit and best-effort: on failure boot falls back to an older
+	 * checkpoint or the RESTORE_MS replay.
 	 */
 	function saveCheckpoints(run: RunState): void {
-		const rebuildFrom = Number.isFinite(run.rebuildFrom)
-			? run.rebuildFrom
-			: null;
 		try {
-			setMeta(
-				db,
-				ruleStateKey(run.id),
-				JSON.stringify({ v: 1, checkpoints: run.checkpoints, rebuildFrom }),
-			);
+			writeRuleState(run, run.rebuildFrom);
 		} catch (e) {
 			ruleStateWriteFailed(run.id, e);
 		}
@@ -790,19 +810,28 @@ export function createMemoryMonitor(deps: {
 	}
 
 	function applyLate(run: RunState, s: RawSample): void {
-		// Durable before the window merge: if the rebuild below never runs, the
-		// next boot still knows which checkpoints lack this sample.
-		if (
-			s.ts < run.rebuildFrom &&
-			run.checkpoints.some((c) => asOf(c) >= s.ts)
-		) {
-			run.rebuildFrom = s.ts;
-			saveCheckpoints(run);
+		const input = inputs(run, s, false, run.tracker.awakeAt(s.ts)).window;
+		// The marker commits with the window merge: if the rebuild below never
+		// runs, the next boot still knows which checkpoints lack this sample.
+		const marks =
+			s.ts < run.rebuildFrom && run.checkpoints.some((c) => asOf(c) >= s.ts);
+		let changed: AppMemoryWindow | null;
+		try {
+			changed = db.transaction(() => {
+				if (marks) writeRuleState(run, s.ts);
+				return mergeLate(run, input);
+			})();
+		} catch (e) {
+			// Nothing committed, so the sample is in no window: the next apply
+			// rebuilds from the database, where boot finds it unapplied.
+			dirty = true;
+			workerLine(
+				run.id,
+				`late sample not merged: ${e instanceof Error ? e.message : String(e)}`,
+			);
+			return;
 		}
-		const changed = mergeLate(
-			run,
-			inputs(run, s, false, run.tracker.awakeAt(s.ts)).window,
-		);
+		if (marks) run.rebuildFrom = s.ts;
 		if (s.ts >= run.newestTs - RESTORE_MS) {
 			restoreEngine(run, null, true, s.ts);
 		}
@@ -977,13 +1006,9 @@ export function createMemoryMonitor(deps: {
 		monitor(detail: MemoryMonitorDetail): void {
 			if (deps.readOnly) return;
 			const runId = current?.id ?? "";
-			if (detail.source === "worker") {
-				// A failing apply repeats every sample; one line per run and message.
-				const key = `${runId}\u0000${detail.message}`;
-				if (workerLines.has(key)) return;
-				workerLines.add(key);
-			}
-			monitorLine(runId, detail);
+			// A failing apply repeats every sample; one line per run and message.
+			if (detail.source === "worker") workerLine(runId, detail.message);
+			else monitorLine(runId, detail);
 		},
 		seedFindingForTest(): void {
 			if (deps.readOnly) return;
