@@ -18,6 +18,7 @@ import {
 	buildMemoryTiles,
 	buildTerminalTable,
 	formatBytes,
+	pointQuality,
 	type MemoryTiles,
 } from "../logic/memory-view-model.js";
 import { MemoryFindings } from "./MemoryFindings.js";
@@ -29,30 +30,20 @@ function signed(bytes: number): string {
 	return (bytes < 0 ? "−" : "+") + formatBytes(Math.abs(bytes));
 }
 
-/**
- * `total` sums every process series, so it is only "measured" when each of
- * them is; an approximate GPU/helper value (before `footprint` runs) makes the
- * total approximate too.
- */
-function totalLabel(
-	point: InsightsMemoryPoint | undefined,
-): "measured" | "approximate" {
-	if (!point) return "measured";
-	return Object.values(point.series).some((s) => s?.label === "approximate")
-		? "approximate"
-		: "measured";
-}
-
 function Tiles({
 	tiles,
 	peakBytes,
 	stale,
 	label,
+	findingsAvailable,
+	typicalAvailable,
 }: {
 	tiles: MemoryTiles;
 	peakBytes: number;
 	stale: boolean;
 	label: "measured" | "approximate";
+	findingsAvailable: boolean;
+	typicalAvailable: boolean;
 }): React.ReactElement {
 	const { typical, findings } = tiles;
 	const above = typical !== null && tiles.nowBytes > typical.p75;
@@ -81,7 +72,11 @@ function Tiles({
 				<div className="s">
 					peak {formatBytes(peakBytes)} ·{" "}
 					{typical === null ? (
-						"no typical range yet"
+						typicalAvailable ? (
+							"no typical range yet"
+						) : (
+							"typical range unavailable"
+						)
 					) : (
 						<>
 							<span className={above ? "warn" : "ok"}>
@@ -112,12 +107,19 @@ function Tiles({
 			</div>
 			<div className="idb-stat">
 				<div className="k">findings</div>
-				<div className="v">{findingsTotal}</div>
+				<div className="v">
+					{findingsAvailable || parts.length > 0 ? findingsTotal : "—"}
+				</div>
 				<div className="s">
 					{parts.length > 0 ? (
-						parts.flatMap((p, i) => (i > 0 ? [" · ", p] : [p]))
-					) : (
+						[
+							...parts.flatMap((p, i) => (i > 0 ? [" · ", p] : [p])),
+							findingsAvailable ? null : " · last known",
+						]
+					) : findingsAvailable ? (
 						<span className="ok">none · leak checks passing</span>
+					) : (
+						<span className="warn">unavailable</span>
 					)}
 				</div>
 			</div>
@@ -161,7 +163,12 @@ export function MemoryView({
 		void data.ack(findingId);
 	};
 	const findingsList = (
-		<MemoryFindings findings={findings} captureOn={captureOn} onAck={onAck} />
+		<MemoryFindings
+			findings={findings}
+			available={data.findingsAvailable}
+			captureOn={captureOn}
+			onAck={onAck}
+		/>
 	);
 
 	let content: React.ReactNode;
@@ -214,7 +221,7 @@ export function MemoryView({
 	} else {
 		const run = data.runs.find((r) => r.appRunId === data.runId) ?? null;
 		const last = points[points.length - 1];
-		const label = totalLabel(last);
+		const label = last ? pointQuality(last) : "measured";
 		const table = buildTerminalTable(
 			data.terminals,
 			processLabels,
@@ -236,6 +243,8 @@ export function MemoryView({
 					peakBytes={peakOf(run, points)}
 					stale={last?.rendererStale === true}
 					label={label}
+					findingsAvailable={data.findingsAvailable}
+					typicalAvailable={data.typicalAvailable}
 				/>
 				<div className="mem-body">
 					<div className="mem-grid">

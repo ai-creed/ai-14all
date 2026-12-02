@@ -34,6 +34,7 @@ function point(
 ): InsightsMemoryPoint {
 	return {
 		ts: LAUNCH + i * H,
+		awakeMs: i * H,
 		total: (600 + i * 100) * MB,
 		terminalsEst: (40 + i * 10) * MB,
 		notAttributed: (560 + i * 90) * MB,
@@ -93,8 +94,11 @@ function data(overrides: Partial<MemoryViewData> = {}): MemoryViewData {
 		points: [0, 1, 2, 3].map((i) => point(i)),
 		terminals: [],
 		findings: [finding("mw_1201T1540_heap-trend_9c1e")],
+		findingsAvailable: true,
 		typical: [],
+		typicalAvailable: true,
 		baselineBytes: 83 * MB,
+		runGrowth: { terminals: 0, notAttributed: 0 },
 		ack: vi.fn(async () => true),
 		captureOn: true,
 		...overrides,
@@ -232,6 +236,44 @@ describe("MemoryView", () => {
 	it("no findings shows the passing line", () => {
 		renderView({ findings: [] });
 		expect(screen.getByText(/no findings this run/)).toBeInTheDocument();
+	});
+
+	it("a failed findings read shows findings unavailable, never checks passing", () => {
+		const { container } = renderView({
+			findings: [],
+			findingsAvailable: false,
+		});
+		expect(screen.getByText(/findings unavailable/)).toBeInTheDocument();
+		expect(screen.queryByText(/checks passing/)).not.toBeInTheDocument();
+		expect(screen.queryByText(/no findings this run/)).not.toBeInTheDocument();
+		const tile = [...container.querySelectorAll(".idb-stat")].find((el) =>
+			el.textContent?.startsWith("findings"),
+		);
+		expect(tile?.querySelector(".v")?.textContent).toBe("—");
+		expect(tile?.querySelector(".s")?.textContent).toBe("unavailable");
+	});
+
+	it("a failed findings read keeps the last known findings, marked as such", () => {
+		const { container } = renderView({ findingsAvailable: false });
+		expect(
+			screen.getByText("renderer JS heap rising steadily"),
+		).toBeInTheDocument();
+		expect(
+			container.querySelector('[data-zone="memory-findings"] .idb-legend')
+				?.textContent,
+		).toBe("unavailable · last known");
+		expect(screen.getByText(/· last known/, { selector: ".s" })).toBeTruthy();
+	});
+
+	it("a failed typical read says the typical range is unavailable", () => {
+		renderView({ typical: [], typicalAvailable: false });
+		expect(screen.getByText(/typical range unavailable/)).toBeInTheDocument();
+		expect(screen.queryByText(/no typical range yet/)).not.toBeInTheDocument();
+	});
+
+	it("no typical baseline yet is not reported as unavailable", () => {
+		renderView({ typical: [] });
+		expect(screen.getByText(/no typical range yet/)).toBeInTheDocument();
 	});
 
 	it("tags the now tile stale when the latest renderer part is stale", () => {

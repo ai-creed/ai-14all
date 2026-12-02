@@ -165,19 +165,29 @@ function FindingRow({
 
 export function MemoryFindings({
 	findings,
+	available = true,
 	captureOn,
 	onAck,
 }: {
 	findings: InsightsMemoryFinding[];
+	/** False when the findings read failed; `findings` is then the last known list. */
+	available?: boolean;
 	captureOn: boolean;
 	onAck: (findingId: string) => void;
 }): React.ReactElement {
 	const open = findings.filter((f) => f.state === "open").length;
+	const legend = !available
+		? findings.length > 0
+			? "unavailable · last known"
+			: "unavailable"
+		: open > 0
+			? `${open} open`
+			: "";
 	return (
 		<div className="idb-cell" data-zone="memory-findings">
 			<div className="idb-cell-h">
 				<span className="k">findings · this run</span>
-				<span className="idb-legend">{open > 0 ? `${open} open` : ""}</span>
+				<span className="idb-legend">{legend}</span>
 			</div>
 			<div className="mem-finds">
 				{findings.length > 0 ? (
@@ -189,10 +199,15 @@ export function MemoryFindings({
 							onAck={onAck}
 						/>
 					))
-				) : (
+				) : available ? (
 					<div className="mem-none">
 						<span className="ok">●</span> no findings this run · heap trend,
 						orphan and count checks passing
+					</div>
+				) : (
+					<div className="mem-none">
+						! findings unavailable · this run&apos;s findings can&apos;t be read
+						right now
 					</div>
 				)}
 			</div>
