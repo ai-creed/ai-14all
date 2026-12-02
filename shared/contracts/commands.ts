@@ -509,6 +509,7 @@ export interface InsightsMemoryTerminalRow {
 	worktreeId: string | null;
 	provider: string | null;
 	state: "live" | "exited" | "orphan";
+	held: boolean;
 	rows: number;
 	estLast: number;
 	deltaRun: number;

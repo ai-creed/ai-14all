@@ -88,6 +88,17 @@ function finding(over: Partial<Finding> = {}): Finding {
 	};
 }
 
+/** A sample holding only `term-2`: `term-1` has been fully released on both sides. */
+function onlyTerm2(): Partial<AppMemory> {
+	const [entry] = rendererPartFixture().entries!;
+	return {
+		mainMirrors: [mirrorRecord({ sessionId: "term-2" })],
+		mainWindow: rendererPartFixture({
+			entries: [{ ...entry, sessionId: "term-2" }],
+		}),
+	};
+}
+
 const GPU = {
 	pid: 300,
 	type: "GPU",
@@ -303,9 +314,10 @@ describe("memorySeries", () => {
 		});
 		upsertFinding(db, finding({ state: "resolved" }));
 		const { terminals } = memorySeries(db, RUN, "run", NOW);
-		expect(terminals.map((t) => [t.side, t.state])).toEqual([
-			["main", "exited"],
-			["renderer", "exited"],
+		// Still present in the newest sample: exited but held.
+		expect(terminals.map((t) => [t.side, t.state, t.held])).toEqual([
+			["main", "exited", true],
+			["renderer", "exited", true],
 		]);
 	});
 
@@ -374,9 +386,72 @@ describe("memorySeries", () => {
 		sample(RUN, NOW - 60_000);
 		sample(RUN, NOW - 30_000, { mainMirrors: [], rendererStale: true });
 		const { terminals } = memorySeries(db, RUN, "run", NOW);
-		expect(terminals.map((t) => [t.side, t.state])).toEqual([
-			["main", "exited"],
-			["renderer", "live"],
+		expect(terminals.map((t) => [t.side, t.state, t.held])).toEqual([
+			["main", "exited", false],
+			["renderer", "live", true],
+		]);
+	});
+
+	it("keeps a renderer terminal released before a renderer-stale sample not held", () => {
+		sample(RUN, NOW - 90_000);
+		sample(RUN, NOW - 60_000, {
+			mainWindow: rendererPartFixture({ entries: [] }),
+		});
+		sample(RUN, NOW - 30_000, { rendererStale: true });
+		const { terminals } = memorySeries(db, RUN, "run", NOW);
+		expect(terminals.map((t) => [t.side, t.state, t.held])).toEqual([
+			["main", "live", true],
+			["renderer", "exited", false],
+		]);
+	});
+
+	it("marks a terminal fully released before the newest sample not held, keeping its last estimate", () => {
+		sample(RUN, NOW - 60_000, {
+			mainMirrors: [mirrorRecord({ rowsHeld: 200 })],
+		});
+		sample(RUN, NOW - 30_000, onlyTerm2());
+		const { terminals } = memorySeries(db, RUN, "run", NOW);
+		expect(
+			terminals.map((t) => [t.sessionId, t.side, t.state, t.held, t.estLast]),
+		).toEqual([
+			["term-1", "main", "exited", false, 2 * EST_100x80],
+			["term-1", "renderer", "exited", false, EST_100x80],
+			["term-2", "main", "live", true, EST_100x80],
+			["term-2", "renderer", "live", true, EST_100x80],
+		]);
+	});
+
+	it("marks a terminal fully released before the newest bucket not held", () => {
+		sample(RUN, B0 + 1_000);
+		sample(RUN, B0 + BUCKET + 1_000, onlyTerm2());
+		thinMemory(db, NOW + DAY, () => new Map());
+		const { points, terminals } = memorySeries(db, RUN, "run", NOW + DAY);
+		expect(points.every((p) => p.aggregated)).toBe(true);
+		expect(
+			terminals.map((t) => [t.sessionId, t.side, t.state, t.held, t.estLast]),
+		).toEqual([
+			["term-1", "main", "exited", false, EST_100x80],
+			["term-1", "renderer", "exited", false, EST_100x80],
+			["term-2", "main", "live", true, EST_100x80],
+			["term-2", "renderer", "live", true, EST_100x80],
+		]);
+	});
+
+	it("keeps an exited terminal still in the newest bucket held", () => {
+		const [entry] = rendererPartFixture().entries!;
+		sample(RUN, B0 + 1_000);
+		sample(RUN, B0 + BUCKET + 1_000, {
+			mainMirrors: [mirrorRecord({ live: false, adopted: true })],
+			mainWindow: rendererPartFixture({
+				entries: [{ ...entry, removed: true }],
+			}),
+		});
+		thinMemory(db, NOW + DAY, () => new Map());
+		upsertFinding(db, finding({ state: "resolved" }));
+		const { terminals } = memorySeries(db, RUN, "run", NOW + DAY);
+		expect(terminals.map((t) => [t.side, t.state, t.held])).toEqual([
+			["main", "exited", true],
+			["renderer", "exited", true],
 		]);
 	});
 
@@ -386,9 +461,9 @@ describe("memorySeries", () => {
 		thinMemory(db, NOW + DAY, () => new Map());
 		const { points, terminals } = memorySeries(db, RUN, "run", NOW + DAY);
 		expect(points.every((p) => p.aggregated)).toBe(true);
-		expect(terminals.map((t) => [t.side, t.state])).toEqual([
-			["main", "exited"],
-			["renderer", "live"],
+		expect(terminals.map((t) => [t.side, t.state, t.held])).toEqual([
+			["main", "exited", false],
+			["renderer", "live", true],
 		]);
 	});
 

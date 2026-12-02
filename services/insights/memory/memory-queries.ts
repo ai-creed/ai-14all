@@ -57,6 +57,12 @@ export interface MemoryTerminalRow {
 	worktreeId: string | null;
 	provider: string | null;
 	state: TerminalAgg["stateLast"];
+	/**
+	 * Present in the newest sample or bucket of the range (for a renderer
+	 * terminal behind a stale report: in the newest one with a renderer list).
+	 * Only held rows count toward current totals; the rest are history.
+	 */
+	held: boolean;
 	rows: number;
 	estLast: number;
 	deltaRun: number;
@@ -537,11 +543,22 @@ function terminalRows(
 			.filter((f) => f.state === "open" && f.rule === "orphan-terminal")
 			.map((f) => key(f.process ?? "", f.subject ?? "")),
 	);
-	const newest = scan.entries.filter(inRange).at(-1);
-	const present = new Set(
-		newest ? terminalStats(newest).map((t) => key(t.side, t.sessionId)) : [],
-	);
-	const rendererUnknown = newest ? isRendererUnknown(newest) : false;
+	const ranged = scan.entries.filter(inRange);
+	const keysOf = (e: Entry | undefined, side: TerminalSide) =>
+		e
+			? terminalStats(e)
+					.filter((t) => t.side === side)
+					.map((t) => key(t.side, t.sessionId))
+			: [];
+	// A stale renderer report says nothing about renderer terminals: keep the
+	// presence the newest renderer list observed.
+	const present = new Set([
+		...keysOf(ranged.at(-1), "main"),
+		...keysOf(
+			[...ranged].reverse().find((e) => !isRendererUnknown(e)),
+			"renderer",
+		),
+	]);
 	const earliest = new Map<string, TerminalStat>();
 	const latest = new Map<string, TerminalStat>();
 	for (const e of scan.entries) {
@@ -567,10 +584,10 @@ function terminalRows(
 				// A terminal missing from the newest sample or bucket has been closed.
 				state: orphans.has(k)
 					? "orphan"
-					: t.state === "orphan" ||
-						  (!present.has(k) && !(t.side === "renderer" && rendererUnknown))
+					: t.state === "orphan" || !present.has(k)
 						? "exited"
 						: t.state,
+				held: present.has(k),
 				rows: t.rows,
 				estLast: t.estLast,
 				deltaRun: t.estLast - (earliest.get(k)?.estFirst ?? t.estLast),
