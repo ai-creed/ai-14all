@@ -39,6 +39,8 @@ export interface MemoryRunSummary {
 
 export interface MemoryPoint {
 	ts: number;
+	/** Awake uptime of the run at `ts` (suspended time excluded). */
+	awakeMs: number;
 	total: number;
 	totalMin?: number;
 	totalMax?: number;
@@ -100,6 +102,8 @@ interface RunScan {
 	lastSampleTs: number | null;
 	runEndTs: number | null;
 	awakeMs: number;
+	/** Awake uptime at any ts of the run. */
+	awakeAt: (ts: number) => number;
 	/** Raw samples and aggregate buckets, sorted by ts. */
 	entries: Entry[];
 	windows: AppMemoryWindow[];
@@ -181,6 +185,7 @@ function scanRun(appRunId: string, rows: ObservationRow[]): RunScan {
 		lastSampleTs: tracker.lastSampleTs(),
 		runEndTs,
 		awakeMs,
+		awakeAt: tracker.awakeAt,
 		entries,
 		windows,
 	};
@@ -435,7 +440,12 @@ function label(measured: boolean): ValueLabel {
 	return measured ? "measured" : "approximate";
 }
 
-function rawPoint(ts: number, sample: AppMemory, t: SampleTotals): MemoryPoint {
+function rawPoint(
+	ts: number,
+	awakeMs: number,
+	sample: AppMemory,
+	t: SampleTotals,
+): MemoryPoint {
 	const series = Object.fromEntries(
 		SERIES_KEYS.map((key) => {
 			const v = seriesValue(t, key);
@@ -444,6 +454,7 @@ function rawPoint(ts: number, sample: AppMemory, t: SampleTotals): MemoryPoint {
 	) as MemoryPoint["series"];
 	return {
 		ts,
+		awakeMs,
 		total: t.total,
 		terminalsEst: t.terminalsEst,
 		notAttributed: t.notAttributed,
@@ -453,7 +464,7 @@ function rawPoint(ts: number, sample: AppMemory, t: SampleTotals): MemoryPoint {
 	};
 }
 
-function aggPoint(agg: AppMemoryAgg): MemoryPoint {
+function aggPoint(agg: AppMemoryAgg, awakeMs: number): MemoryPoint {
 	const series = Object.fromEntries(
 		SERIES_KEYS.map((key) => {
 			const s = agg.series[key];
@@ -467,6 +478,7 @@ function aggPoint(agg: AppMemoryAgg): MemoryPoint {
 	) as MemoryPoint["series"];
 	return {
 		ts: agg.bucketStart,
+		awakeMs,
 		total: Math.round(agg.totals.total.mean),
 		totalMin: agg.totals.total.min,
 		totalMax: agg.totals.total.max,
@@ -636,7 +648,9 @@ export function memorySeries(
 	const inRange = (e: Entry) =>
 		range === "run" || (e.ts >= from && e.ts <= anchor);
 	const toPoint = (e: Entry) =>
-		e.kind === "raw" ? rawPoint(e.ts, e.sample, e.totals) : aggPoint(e.agg);
+		e.kind === "raw"
+			? rawPoint(e.ts, scan.awakeAt(e.ts), e.sample, e.totals)
+			: aggPoint(e.agg, scan.awakeAt(e.ts));
 	const points = scan.entries.filter(inRange).map(toPoint);
 	const runFirst = scan.entries[0] && toPoint(scan.entries[0]);
 	const runLast = scan.entries.at(-1) && toPoint(scan.entries.at(-1)!);

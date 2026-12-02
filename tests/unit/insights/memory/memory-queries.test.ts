@@ -190,6 +190,37 @@ describe("memorySeries", () => {
 		]);
 	});
 
+	it("gives each point its awake uptime, excluding suspended time", () => {
+		const T0 = NOW - 14 * HOUR;
+		sample(RUN, T0);
+		sample(RUN, T0 + HOUR);
+		sample(RUN, T0 + 2 * HOUR - 30_000);
+		marker("suspend", RUN, T0 + 2 * HOUR);
+		marker("resume", RUN, T0 + 12 * HOUR);
+		sample(RUN, T0 + 12 * HOUR + 30_000);
+		sample(RUN, T0 + 13 * HOUR);
+		const { points } = memorySeries(db, RUN, "run", NOW);
+		expect(points.map((p) => p.awakeMs)).toEqual([
+			0,
+			HOUR,
+			2 * HOUR - 30_000,
+			2 * HOUR + 30_000,
+			3 * HOUR,
+		]);
+	});
+
+	it("gives an aggregate point the awake uptime at its bucket start", () => {
+		sample(RUN, B0 - 60_000);
+		sample(RUN, B0 + 1_000);
+		sample(RUN, B0 + 31_000);
+		thinMemory(db, NOW, () => new Map());
+		const { points } = memorySeries(db, RUN, "run", NOW);
+		expect(points.map((p) => [p.ts, p.awakeMs])).toEqual([
+			[B0 - BUCKET, 0],
+			[B0, 60_000],
+		]);
+	});
+
 	it("reports run-wide growth whatever the range", () => {
 		const held = (rowsHeld: number, privateBytes: number) => ({
 			main: { ...sampleFixture().main, privateBytes },

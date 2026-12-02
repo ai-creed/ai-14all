@@ -488,6 +488,8 @@ export interface InsightsMemoryRun {
 
 export interface InsightsMemoryPoint {
 	ts: number;
+	/** Awake uptime of the run at `ts` (suspended time excluded). */
+	awakeMs: number;
 	total: number;
 	totalMin?: number;
 	totalMax?: number;
