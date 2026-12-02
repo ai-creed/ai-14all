@@ -72,6 +72,8 @@ export interface MemorySeries {
 	points: MemoryPoint[];
 	terminals: MemoryTerminalRow[];
 	baselineBytes: number;
+	/** Growth from the run's first to its latest point, whatever the range. */
+	runGrowth: { terminals: number; notAttributed: number };
 }
 
 export interface MemoryTypicalBand {
@@ -625,6 +627,7 @@ export function memorySeries(
 			points: [],
 			terminals: [],
 			baselineBytes: ELECTRON_BASELINE_BYTES,
+			runGrowth: { terminals: 0, notAttributed: 0 },
 		};
 	}
 	const anchor = rangeAnchor(db, scan, nowMs);
@@ -632,15 +635,20 @@ export function memorySeries(
 		range === "run" ? -Infinity : anchor - (range === "1h" ? 1 : 24) * HOUR_MS;
 	const inRange = (e: Entry) =>
 		range === "run" || (e.ts >= from && e.ts <= anchor);
-	const points = scan.entries
-		.filter(inRange)
-		.map((e) =>
-			e.kind === "raw" ? rawPoint(e.ts, e.sample, e.totals) : aggPoint(e.agg),
-		);
+	const toPoint = (e: Entry) =>
+		e.kind === "raw" ? rawPoint(e.ts, e.sample, e.totals) : aggPoint(e.agg);
+	const points = scan.entries.filter(inRange).map(toPoint);
+	const runFirst = scan.entries[0] && toPoint(scan.entries[0]);
+	const runLast = scan.entries.at(-1) && toPoint(scan.entries.at(-1)!);
 	return {
 		points,
 		terminals: terminalRows(db, scan, inRange),
 		baselineBytes: ELECTRON_BASELINE_BYTES,
+		runGrowth: {
+			terminals: (runLast?.terminalsEst ?? 0) - (runFirst?.terminalsEst ?? 0),
+			notAttributed:
+				(runLast?.notAttributed ?? 0) - (runFirst?.notAttributed ?? 0),
+		},
 	};
 }
 

@@ -814,6 +814,8 @@ export type Ai14AllDesktopApi = {
 					points: InsightsMemoryPoint[];
 					terminals: InsightsMemoryTerminalRow[];
 					baselineBytes: number;
+					/** First-to-latest growth over the whole run, independent of range. */
+					runGrowth: { terminals: number; notAttributed: number };
 				}>
 			>;
 			findings(

@@ -113,6 +113,7 @@ describe("memorySeries", () => {
 			points: [],
 			terminals: [],
 			baselineBytes: 87_031_808,
+			runGrowth: { terminals: 0, notAttributed: 0 },
 		});
 	});
 
@@ -187,6 +188,28 @@ describe("memorySeries", () => {
 		expect(memorySeries(db, RUN, "1h", NOW).points.map((p) => p.ts)).toEqual([
 			LAST,
 		]);
+	});
+
+	it("reports run-wide growth whatever the range", () => {
+		const held = (rowsHeld: number, privateBytes: number) => ({
+			main: { ...sampleFixture().main, privateBytes },
+			mainMirrors: [mirrorRecord({ rowsHeld })],
+		});
+		sample(RUN, NOW - 10 * HOUR, held(100, 150_000_000));
+		sample(RUN, NOW - 2 * HOUR, held(400, 300_000_000));
+		sample(RUN, NOW - 30 * 60_000, held(500, 400_000_000));
+		const whole = memorySeries(db, RUN, "run", NOW);
+		const first = whole.points[0];
+		const last = whole.points[whole.points.length - 1];
+		const expected = {
+			terminals: last.terminalsEst - first.terminalsEst,
+			notAttributed: last.notAttributed - first.notAttributed,
+		};
+		expect(expected.terminals).toBe(400 * 80 * 12);
+		expect(expected.notAttributed).not.toBe(0);
+		expect(whole.runGrowth).toEqual(expected);
+		expect(memorySeries(db, RUN, "1h", NOW).runGrowth).toEqual(expected);
+		expect(memorySeries(db, RUN, "24h", NOW).runGrowth).toEqual(expected);
 	});
 
 	it("anchors an open run's short ranges to now", () => {
