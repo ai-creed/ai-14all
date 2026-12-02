@@ -306,6 +306,44 @@ test("data-focus tracks real keyboard focus", async () => {
 	await expect(slot).toHaveAttribute("data-focus", "active");
 });
 
+test("selected pane is marked by its header band, not a coloured border", async () => {
+	const slot = page.getByTestId("slot-0");
+	const readIndicator = () =>
+		page.evaluate(() => {
+			const el = document.querySelector('[data-testid="slot-0"]')!;
+			const header = el.querySelector(".shell-terminal-slot__header")!;
+			const probe = document.createElement("div");
+			probe.style.borderTop = "1px solid var(--panel-border)";
+			el.appendChild(probe);
+			const neutral = getComputedStyle(probe).borderTopColor;
+			probe.remove();
+			const band = getComputedStyle(header, "::before");
+			return {
+				border: getComputedStyle(el).borderLeftColor,
+				neutral,
+				animation: band.animationName,
+				image: band.backgroundImage,
+			};
+		});
+
+	await page
+		.locator("[data-terminal-session-id] .xterm-helper-textarea")
+		.first()
+		.focus();
+	await expect(slot).toHaveAttribute("data-focus", "typing");
+	const typing = await readIndicator();
+	expect(typing.border).toBe(typing.neutral);
+	expect(typing.animation).toBe("terminal-slot-header-sweep");
+	expect(typing.image).toContain("linear-gradient");
+
+	await page.getByTestId("slot-restart-0").focus();
+	await expect(slot).toHaveAttribute("data-focus", "active");
+	const active = await readIndicator();
+	expect(active.border).toBe(active.neutral);
+	expect(active.animation).toBe("none");
+	expect(active.image).toContain("linear-gradient");
+});
+
 test("TUI theme: 1px slot borders, 1px header-bottom, 2px stacked separator preserved", async () => {
 	await page.evaluate(() =>
 		(
