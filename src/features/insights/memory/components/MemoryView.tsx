@@ -37,6 +37,7 @@ function Tiles({
 	label,
 	findingsAvailable,
 	typicalAvailable,
+	findingsKnown,
 }: {
 	tiles: MemoryTiles;
 	peakBytes: number;
@@ -44,6 +45,8 @@ function Tiles({
 	label: "measured" | "approximate";
 	findingsAvailable: boolean;
 	typicalAvailable: boolean;
+	/** The run has a last known findings list (open or not) to show. */
+	findingsKnown: boolean;
 }): React.ReactElement {
 	const { typical, findings } = tiles;
 	const above = typical !== null && tiles.nowBytes > typical.p75;
@@ -108,7 +111,7 @@ function Tiles({
 			<div className="idb-stat">
 				<div className="k">findings</div>
 				<div className="v">
-					{findingsAvailable || parts.length > 0 ? findingsTotal : "—"}
+					{findingsAvailable || findingsKnown ? findingsTotal : "—"}
 				</div>
 				<div className="s">
 					{parts.length > 0 ? (
@@ -118,6 +121,8 @@ function Tiles({
 						]
 					) : findingsAvailable ? (
 						<span className="ok">none · leak checks passing</span>
+					) : findingsKnown ? (
+						"none open · last known"
 					) : (
 						<span className="warn">unavailable</span>
 					)}
@@ -245,6 +250,7 @@ export function MemoryView({
 					label={label}
 					findingsAvailable={data.findingsAvailable}
 					typicalAvailable={data.typicalAvailable}
+					findingsKnown={findings.length > 0}
 				/>
 				<div className="mem-body">
 					<div className="mem-grid">

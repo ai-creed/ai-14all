@@ -265,6 +265,24 @@ describe("MemoryView", () => {
 		expect(screen.getByText(/· last known/, { selector: ".s" })).toBeTruthy();
 	});
 
+	it("a failed findings read with only resolved findings known says last known in the tile too", () => {
+		const { container } = renderView({
+			findings: [finding("mw_r", { state: "resolved" })],
+			findingsAvailable: false,
+		});
+		expect(
+			container.querySelector('[data-zone="memory-findings"] .idb-legend')
+				?.textContent,
+		).toBe("unavailable · last known");
+		const tile = [...container.querySelectorAll(".idb-stat")].find((el) =>
+			el.textContent?.startsWith("findings"),
+		);
+		expect(tile?.querySelector(".v")?.textContent).toBe("0");
+		expect(tile?.querySelector(".s")?.textContent).toBe(
+			"none open · last known",
+		);
+	});
+
 	it("a failed typical read says the typical range is unavailable", () => {
 		renderView({ typical: [], typicalAvailable: false });
 		expect(screen.getByText(/typical range unavailable/)).toBeInTheDocument();
