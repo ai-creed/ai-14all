@@ -601,6 +601,17 @@ function terminalRows(
 		);
 }
 
+/** Where short ranges end: an open run at `nowMs`, an ended run at its last event. */
+function rangeAnchor(
+	db: Database.Database,
+	scan: RunScan,
+	nowMs: number,
+): number {
+	const ends = summaryEnds(cachedRuns(db).map((c) => c.summary));
+	if ((ends.get(scan.appRunId) ?? "open") === "open") return nowMs;
+	return Math.max(scan.lastSampleTs ?? scan.firstTs, scan.runEndTs ?? 0);
+}
+
 /** Chart points and terminal rows for one run: raw samples where present, aggregates otherwise. */
 export function memorySeries(
 	db: Database.Database,
@@ -616,10 +627,11 @@ export function memorySeries(
 			baselineBytes: ELECTRON_BASELINE_BYTES,
 		};
 	}
+	const anchor = rangeAnchor(db, scan, nowMs);
 	const from =
-		range === "run" ? -Infinity : nowMs - (range === "1h" ? 1 : 24) * HOUR_MS;
+		range === "run" ? -Infinity : anchor - (range === "1h" ? 1 : 24) * HOUR_MS;
 	const inRange = (e: Entry) =>
-		range === "run" || (e.ts >= from && e.ts <= nowMs);
+		range === "run" || (e.ts >= from && e.ts <= anchor);
 	const points = scan.entries
 		.filter(inRange)
 		.map((e) =>

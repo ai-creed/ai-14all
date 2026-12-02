@@ -159,6 +159,41 @@ describe("memorySeries", () => {
 		expect(memorySeries(db, RUN, "24h", NOW).points).toHaveLength(2);
 	});
 
+	it("anchors short ranges of an ended run to its end, not to now", () => {
+		const END = NOW - 3 * DAY;
+		sample(RUN, END - 30 * HOUR);
+		sample(RUN, END - 2 * HOUR);
+		sample(RUN, END - 30 * 60_000);
+		sample(RUN, END - 60_000);
+		marker("run-end", RUN, END);
+		sample("run-2", NOW - 60_000);
+		const ts = (range: "1h" | "24h" | "run") =>
+			memorySeries(db, RUN, range, NOW).points.map((p) => p.ts);
+		expect(ts("1h")).toEqual([END - 30 * 60_000, END - 60_000]);
+		expect(ts("24h")).toEqual([
+			END - 2 * HOUR,
+			END - 30 * 60_000,
+			END - 60_000,
+		]);
+		expect(ts("run")).toHaveLength(4);
+		expect(memorySeries(db, "run-2", "1h", NOW).points).toHaveLength(1);
+	});
+
+	it("anchors short ranges of a crashed run to its last sample", () => {
+		const LAST = NOW - 3 * DAY;
+		sample(RUN, LAST - 2 * HOUR);
+		sample(RUN, LAST);
+		sample("run-2", NOW - 60_000);
+		expect(memorySeries(db, RUN, "1h", NOW).points.map((p) => p.ts)).toEqual([
+			LAST,
+		]);
+	});
+
+	it("anchors an open run's short ranges to now", () => {
+		sample(RUN, NOW - 3 * DAY);
+		expect(memorySeries(db, RUN, "1h", NOW).points).toEqual([]);
+	});
+
 	it("labels GPU approximate before the first footprint and measured after", () => {
 		const processes = [...sampleFixture().processes, GPU];
 		sample(RUN, NOW - 90_000, { processes });
