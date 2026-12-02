@@ -275,10 +275,15 @@ describe("buildTerminalTable", () => {
 			0,
 		);
 		const by = (k: string) => table.find((r) => r.key === k);
+		// Released history: listed, but holds nothing now.
 		expect(by("a")).toMatchObject({
 			state: "exited",
 			held: false,
-			total: 10 * MB,
+			rows: 0,
+			rendererEst: null,
+			mainEst: null,
+			releasedEst: { renderer: 10 * MB, main: null },
+			total: 0,
 			share: null,
 		});
 		// Exited but still held: counted.
@@ -295,22 +300,35 @@ describe("buildTerminalTable", () => {
 		expect(table.filter((r) => r.held).map((r) => r.key)).toEqual(["b", "c"]);
 	});
 
-	it("totals only the held side of a partly released session", () => {
+	it("shows only the held side of a partly released session as current", () => {
+		// Finding C6: a 9,600,000 B renderer entry released, its 3,840,000 B
+		// main mirror still held.
 		const table = buildTerminalTable(
 			[
-				row({ side: "renderer", held: false, estLast: 10 * MB, rows: 50 }),
-				row({ side: "main", estLast: 4 * MB, rows: 20 }),
+				row({ side: "renderer", held: false, estLast: 9_600_000, rows: 800 }),
+				row({ side: "main", estLast: 3_840_000, rows: 320 }),
 			],
 			{},
 			workspaces,
 			0,
 		);
-		expect(table[0]).toMatchObject({ held: true, total: 14 * MB, share: 1 });
-		expect(table[table.length - 1]).toMatchObject({
-			rows: 20,
-			rendererEst: 0,
-			mainEst: 4 * MB,
-			total: 4 * MB,
+		const all = table[table.length - 1];
+		expect(table[0]).toMatchObject({
+			held: true,
+			rows: 320,
+			rendererEst: null,
+			mainEst: 3_840_000,
+			releasedEst: { renderer: 9_600_000, main: null },
+			total: 3_840_000,
+			share: 1,
 		});
+		expect(all).toMatchObject({
+			key: "all-terminals",
+			rows: 320,
+			rendererEst: 0,
+			mainEst: 3_840_000,
+			total: 3_840_000,
+		});
+		expect(table[0].total).toBeLessThanOrEqual(all.total);
 	});
 });

@@ -94,9 +94,12 @@ export interface TerminalTableRow {
 	state: InsightsMemoryTerminalRow["state"] | null;
 	/** Some side is still held; false for released history and summary rows. */
 	held: boolean;
+	/** Rows, side estimates and `total` count held sides only. */
 	rows: number;
 	rendererEst: number | null;
 	mainEst: number | null;
+	/** Last estimate of each side no longer held: history, outside `total` and `share`. */
+	releasedEst: { renderer: number | null; main: number | null };
 	total: number;
 	share: number | null;
 	deltaRun: number;
@@ -131,8 +134,9 @@ export function buildTerminalTable(
 				rows: 0,
 				rendererEst: null,
 				mainEst: null,
+				releasedEst: { renderer: null, main: null },
 				total: 0,
-				share: 0,
+				share: null,
 				deltaRun: 0,
 			};
 			merged.set(r.sessionId, row);
@@ -142,32 +146,27 @@ export function buildTerminalTable(
 		if (id.workspace && row.workspace === "—") row.workspace = id.workspace;
 		if (id.label) row.label = id.label;
 		else if (row.label === "shell" && id.kind) row.label = id.kind;
-		if (r.held) row.held = true;
-		if (r.side === "renderer") row.rendererEst = r.estLast;
-		else row.mainEst = r.estLast;
-		row.total += r.estLast;
-		row.rows = Math.max(row.rows, r.rows);
+		if (r.held) {
+			row.held = true;
+			if (r.side === "renderer") row.rendererEst = r.estLast;
+			else row.mainEst = r.estLast;
+			row.total += r.estLast;
+			row.rows = Math.max(row.rows, r.rows);
+		} else {
+			row.releasedEst[r.side] = r.estLast;
+		}
 		row.deltaRun += r.deltaRun;
 		if (row.state && STATE_RANK[r.state] > STATE_RANK[row.state]) {
 			row.state = r.state;
 		}
 	}
 	const terminals = [...merged.values()];
-	// Current totals and shares count held sides only; released rows stay
-	// listed as history.
 	const held = rows.filter((r) => r.held);
-	const heldBytes = new Map<string, number>();
-	const heldRows = new Map<string, number>();
-	for (const r of held) {
-		heldBytes.set(r.sessionId, (heldBytes.get(r.sessionId) ?? 0) + r.estLast);
-		heldRows.set(r.sessionId, Math.max(heldRows.get(r.sessionId) ?? 0, r.rows));
-	}
 	const sumHeld = (pick: (r: InsightsMemoryTerminalRow) => number) =>
 		held.reduce((acc, r) => acc + pick(r), 0);
 	const total = sumHeld((r) => r.estLast);
 	for (const t of terminals) {
-		const bytes = heldBytes.get(t.key);
-		t.share = bytes === undefined ? null : total > 0 ? bytes / total : 0;
+		if (t.held) t.share = total > 0 ? t.total / total : 0;
 	}
 	return [
 		...terminals,
@@ -180,6 +179,7 @@ export function buildTerminalTable(
 			rows: 0,
 			rendererEst: null,
 			mainEst: null,
+			releasedEst: { renderer: null, main: null },
 			held: false,
 			total: notAttributed,
 			share: null,
@@ -192,9 +192,10 @@ export function buildTerminalTable(
 			workspace: "—",
 			state: null,
 			held: false,
-			rows: [...heldRows.values()].reduce((acc, n) => acc + n, 0),
+			rows: terminals.reduce((acc, t) => acc + t.rows, 0),
 			rendererEst: sumHeld((r) => (r.side === "renderer" ? r.estLast : 0)),
 			mainEst: sumHeld((r) => (r.side === "main" ? r.estLast : 0)),
+			releasedEst: { renderer: null, main: null },
 			total,
 			share: null,
 			deltaRun: sumHeld((r) => r.deltaRun),
