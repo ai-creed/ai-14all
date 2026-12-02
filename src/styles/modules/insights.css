@@ -8,6 +8,21 @@
  * the prototype's static-markup #ov-body/#ws-body view-toggle IDs, which the
  * real component switches via conditional rendering) is dropped. */
 @layer app.components {
+	.insights-entry-button__dot {
+		display: inline-block;
+		width: 6px;
+		height: 6px;
+		margin-left: 6px;
+		border-radius: 50%;
+		vertical-align: middle;
+	}
+	.insights-entry-button__dot[data-level="warning"] {
+		background: var(--warning);
+	}
+	.insights-entry-button__dot[data-level="critical"] {
+		background: var(--danger);
+	}
+
 	/* Full-size hosts (spec §2 decision 1, prototype v5): the shell fills its
 	 * host instead of floating as a fixed-width card. In the overlay (flex-row
 	 * container) flex:1 fills the width and align-stretch fills the height; in

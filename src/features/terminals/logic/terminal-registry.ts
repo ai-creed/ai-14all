@@ -65,6 +65,15 @@ export type TerminalDebugEntry = {
 	attached: boolean;
 };
 
+export type TerminalMemoryStat = {
+	sessionId: string;
+	rowsHeld: number;
+	cols: number;
+	altScreen: boolean;
+	attached: boolean;
+	released: boolean;
+};
+
 export type TerminalRegistry = {
 	start(): void;
 	write(sessionId: string, data: string): void;
@@ -75,6 +84,9 @@ export type TerminalRegistry = {
 	release(sessionId: string): void;
 	has(sessionId: string): boolean;
 	debugEntries(): TerminalDebugEntry[];
+	/** Buffer sizes of live entries for memory reporting; reads xterm buffers only, never the DOM. */
+	stats(): TerminalMemoryStat[];
+	isReleased(sessionId: string): boolean;
 	setAttachHold(on: boolean): void;
 	/** Stable reference until the session's chip or pleat changes. */
 	getWatch(sessionId: string): WatchView;
@@ -491,6 +503,29 @@ export function createTerminalRegistry(
 				measuredEver: entry.measuredEver,
 				attached: entry.attachedTo !== null,
 			}));
+		},
+
+		stats() {
+			const out: TerminalMemoryStat[] = [];
+			for (const entry of entries.values()) {
+				if (entry.disposed) continue;
+				const { buffer, cols } = entry.term;
+				const altScreen = buffer.active.type === "alternate";
+				out.push({
+					sessionId: entry.sessionId,
+					rowsHeld:
+						buffer.normal.length + (altScreen ? buffer.alternate.length : 0),
+					cols,
+					altScreen,
+					attached: entry.attachedTo !== null,
+					released: released.has(entry.sessionId),
+				});
+			}
+			return out;
+		},
+
+		isReleased(sessionId) {
+			return released.has(sessionId);
 		},
 
 		setAttachHold(on) {

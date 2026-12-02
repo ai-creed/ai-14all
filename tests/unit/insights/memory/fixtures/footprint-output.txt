@@ -1,0 +1,165 @@
+======================================================================
+Slack Helper [965]: 64-bit    Footprint: 65 MB (16384 bytes per page)
+======================================================================
+
+  Dirty      Clean  Reclaimable    Regions    Category
+    ---        ---          ---        ---    ---
+  29 MB        0 B        96 KB       1210    App-Specific Tag 14
+  22 MB        0 B          0 B         37    IOSurface
+5296 KB        0 B          0 B        438    IOAccelerator (graphics)
+1568 KB        0 B          0 B         44    Stack
+1440 KB        0 B          0 B         22    Owned physical footprint (unmapped) (graphics)
+1233 KB        0 B          0 B         42    __DATA
+ 929 KB        0 B          0 B          1    page table
+ 896 KB        0 B          0 B         12    Malloc Metadata
+ 848 KB        0 B          0 B          6    Malloc Small
+ 768 KB        0 B          0 B         43    Untagged
+ 712 KB        0 B          0 B        120    __DATA_DIRTY
+ 272 KB        0 B          0 B          1    Dispatch Continuations
+ 208 KB        0 B          0 B          5    IOAccelerator
+ 128 KB        0 B          0 B          5    Mach Message
+ 122 KB        0 B          0 B         63    unused dyld shared cache area
+  96 KB        0 B          0 B          1    Malloc Tiny
+  80 KB        0 B          0 B          7    IOKit
+  80 KB        0 B          0 B          3    __TPRO_CONST
+  73 KB        0 B          0 B         22    __AUTH
+  48 KB        0 B          0 B          3    CoreGraphics
+  36 KB        0 B          0 B          1    __OBJC_RW
+  32 KB        0 B          0 B          2    ColorSync
+  32 KB        0 B          0 B          1    Activity Tracing
+  16 KB        0 B          0 B          1    Deferred Reclaim
+  16 KB        0 B          0 B          1    OS Alloc Once
+    0 B    1712 KB          0 B          7    mapped file
+    0 B    1024 KB          0 B          6    __DATA_CONST
+    0 B        0 B          0 B         22    Owned physical footprint (unmapped)
+    ---        ---          ---        ---    ---
+  65 MB    2736 KB        96 KB       2128    TOTAL
+
+Shared with Slack Helper [966]:
+  Dirty      Clean  Reclaimable    Regions    Category
+    ---        ---          ---        ---    ---
+  64 KB        0 B          0 B          3    Untagged
+    0 B      33 MB          0 B         12    __TEXT
+    0 B     496 KB          0 B          7    mapped file
+    0 B     240 KB          0 B         12    __LINKEDIT
+    0 B        0 B          0 B          1    PROTECTED_MEMORY
+    0 B        0 B          0 B          2    __DATA
+    ---        ---          ---        ---    ---
+  64 KB      34 MB          0 B         37    TOTAL
+
+Auxiliary data:
+    phys_footprint: 65 MB
+    phys_footprint_peak: 293 MB
+
+======================================================================
+Slack Helper [966]: 64-bit    Footprint: 12 MB (16384 bytes per page)
+======================================================================
+
+  Dirty      Clean  Reclaimable    Regions    Category
+    ---        ---          ---        ---    ---
+7408 KB        0 B       112 KB        790    App-Specific Tag 14
+ 960 KB        0 B          0 B         33    __DATA
+ 673 KB        0 B          0 B          1    page table
+ 606 KB        0 B          0 B        104    __DATA_DIRTY
+ 576 KB        0 B          0 B         38    Stack
+ 576 KB        0 B          0 B         10    Malloc Metadata
+ 480 KB        0 B          0 B         11    Untagged
+ 336 KB        0 B          0 B          5    Malloc Small
+ 304 KB        0 B          0 B          1    Dispatch Continuations
+ 108 KB        0 B          0 B         59    unused dyld shared cache area
+  96 KB        0 B          0 B          1    Malloc Tiny
+  80 KB        0 B          0 B          2    App-Specific Tag 2
+  80 KB        0 B          0 B          3    __TPRO_CONST
+  67 KB        0 B          0 B         28    __AUTH
+  64 KB        0 B          0 B          2    Mach Message
+  36 KB        0 B          0 B          1    __OBJC_RW
+  32 KB        0 B          0 B          1    Activity Tracing
+  16 KB        0 B          0 B          1    Deferred Reclaim
+  16 KB        0 B          0 B          1    OS Alloc Once
+    0 B     736 KB          0 B          6    __DATA_CONST
+    0 B      32 KB          0 B          4    mapped file
+    ---        ---          ---        ---    ---
+  12 MB     768 KB       112 KB       1104    TOTAL
+
+Shared with Slack Helper [965]:
+  Dirty      Clean  Reclaimable    Regions    Category
+    ---        ---          ---        ---    ---
+  64 KB        0 B          0 B          3    Untagged
+    0 B      33 MB          0 B         12    __TEXT
+    0 B     320 KB          0 B          7    mapped file
+    0 B     240 KB          0 B         12    __LINKEDIT
+    0 B        0 B          0 B          1    PROTECTED_MEMORY
+    0 B        0 B          0 B          2    __DATA
+    ---        ---          ---        ---    ---
+  64 KB      34 MB          0 B         37    TOTAL
+
+Auxiliary data:
+    phys_footprint: 12 MB
+    phys_footprint_peak: 33 MB
+
+======================================================================
+Shared Cache C208F2EB-29B0-3D9E-BA56-45FD90E37B16
+======================================================================
+
+Shared with Slack Helper [966], Slack Helper [965]:
+  Dirty      Clean  Reclaimable    Regions    Category
+    ---        ---          ---        ---    ---
+    0 B        0 B          0 B       2147    __DATA_CONST
+    0 B        0 B          0 B          2    __FONT_DATA
+    0 B        0 B          0 B       5320    unused dyld shared cache area
+    0 B        0 B          0 B          2    __OBJC_RO
+    0 B        0 B          0 B       1019    __AUTH
+    0 B        0 B          0 B       1795    __DATA_DIRTY
+    0 B        0 B          0 B       2136    __AUTH_CONST
+    0 B        0 B          0 B       2323    __TEXT
+    0 B        0 B          0 B          2    __LINKEDIT
+    0 B        0 B          0 B          2    __CTF
+    0 B        0 B          0 B          2    __TPRO_CONST
+    0 B        0 B          0 B       1990    __DATA
+    ---        ---          ---        ---    ---
+    0 B        0 B          0 B      16740    TOTAL
+
+======================================================================
+Summary Footprint: 77 MB
+======================================================================
+
+  Dirty      Clean  Reclaimable    Regions    Category
+    ---        ---          ---        ---    ---
+  36 MB        0 B       208 KB       2000    App-Specific Tag 14
+  22 MB        0 B          0 B         37    IOSurface
+5296 KB        0 B          0 B        438    IOAccelerator (graphics)
+2193 KB        0 B          0 B       2067    __DATA
+2144 KB        0 B          0 B         82    Stack
+1602 KB        0 B          0 B          2    page table
+1472 KB        0 B          0 B         22    Malloc Metadata
+1440 KB        0 B          0 B         22    Owned physical footprint (unmapped) (graphics)
+1318 KB        0 B          0 B       2019    __DATA_DIRTY
+1312 KB        0 B          0 B         60    Untagged
+1184 KB        0 B          0 B         11    Malloc Small
+ 576 KB        0 B          0 B          2    Dispatch Continuations
+ 230 KB        0 B          0 B       5442    unused dyld shared cache area
+ 208 KB        0 B          0 B          5    IOAccelerator
+ 192 KB        0 B          0 B          2    Malloc Tiny
+ 192 KB        0 B          0 B          7    Mach Message
+ 160 KB        0 B          0 B          8    __TPRO_CONST
+ 140 KB        0 B          0 B       1069    __AUTH
+  80 KB        0 B          0 B          2    App-Specific Tag 2
+  80 KB        0 B          0 B          7    IOKit
+  71 KB        0 B          0 B          2    __OBJC_RW
+  64 KB        0 B          0 B          2    Activity Tracing
+  48 KB        0 B          0 B          3    CoreGraphics
+  32 KB        0 B          0 B          2    Deferred Reclaim
+  32 KB        0 B          0 B          2    OS Alloc Once
+  32 KB        0 B          0 B          2    ColorSync
+    0 B      33 MB          0 B       2335    __TEXT
+    0 B    2240 KB          0 B         25    mapped file
+    0 B    1760 KB          0 B       2159    __DATA_CONST
+    0 B     240 KB          0 B         14    __LINKEDIT
+    0 B        0 B          0 B          2    __OBJC_RO
+    0 B        0 B          0 B          2    __FONT_DATA
+    0 B        0 B          0 B          2    PROTECTED_MEMORY
+    0 B        0 B          0 B          2    __CTF
+    0 B        0 B          0 B       2136    __AUTH_CONST
+    0 B        0 B          0 B         22    Owned physical footprint (unmapped)
+    ---        ---          ---        ---    ---
+  77 MB      38 MB       208 KB      20020    TOTAL

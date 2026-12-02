@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { RendererMemoryReport } from "../models/memory-report.js";
 import type { ProviderId } from "./agent-install.js";
 import type { AgentProviderId } from "../models/agent-provider.js";
 import type { Repository } from "../models/repository.js";
@@ -461,6 +462,92 @@ export type InsightsReadResult<T> =
 	| { ok: true; data: T }
 	| { ok: false; reason: InsightsReadReason };
 
+// Memory insights read-model, mirrored from services/insights/memory/
+// (memory-queries.ts: MemoryRunSummary/MemoryPoint/MemoryTerminalRow;
+// rule-engine.ts: Finding/MemoryStatus; insights-host.ts: MemoryStatusSnapshot).
+// Keep field-for-field in sync; tests/unit/insights/insights-ipc-memory.test.ts
+// asserts type equality so drift fails typecheck.
+export type InsightsMemorySeriesKey =
+	| "main"
+	| "renderer"
+	| "insightsWindow"
+	| "gpu"
+	| "helpers"
+	| "mainHeap"
+	| "rendererHeap";
+
+export interface InsightsMemoryRun {
+	appRunId: string;
+	launchedAt: number;
+	endedAt: number | null;
+	end: "quit" | "crashed" | "open";
+	awakeMs: number;
+	peakTotal: number;
+	findings: { critical: number; warning: number; notice: number };
+}
+
+export interface InsightsMemoryPoint {
+	ts: number;
+	/** Awake uptime of the run at `ts` (suspended time excluded). */
+	awakeMs: number;
+	total: number;
+	totalMin?: number;
+	totalMax?: number;
+	terminalsEst: number;
+	notAttributed: number;
+	series: Record<
+		InsightsMemorySeriesKey,
+		{ bytes: number; label: "measured" | "approximate" } | null
+	>;
+	rendererStale: boolean;
+	aggregated: boolean;
+}
+
+export interface InsightsMemoryTerminalRow {
+	sessionId: string;
+	side: "renderer" | "main";
+	processSessionId: string | null;
+	workspaceId: string | null;
+	worktreeId: string | null;
+	provider: string | null;
+	state: "live" | "exited" | "orphan";
+	held: boolean;
+	rows: number;
+	estLast: number;
+	deltaRun: number;
+}
+
+export interface InsightsMemoryFinding {
+	findingId: string;
+	appRunId: string;
+	rule:
+		| "orphan-terminal"
+		| "count-mismatch"
+		| "heap-trend"
+		| "unattributed-growth"
+		| "above-typical"
+		| "absolute-ceiling";
+	process: "main" | "renderer" | null;
+	subject: string | null;
+	severity: "critical" | "warning" | "notice";
+	state: "open" | "resolved";
+	firstSeen: number;
+	lastSeen: number;
+	acknowledgedAt: number | null;
+	evidence: Record<string, unknown>;
+}
+
+export interface InsightsMemoryStatus {
+	level: "critical" | "warning" | null;
+	unacked: { critical: number; warning: number };
+	open: { critical: number; warning: number; notice: number };
+}
+
+export interface InsightsMemoryStatusSnapshot {
+	captureOn: boolean;
+	status: InsightsMemoryStatus | null;
+}
+
 export interface UpdateInfo {
 	version: string;
 	url: string;
@@ -711,6 +798,43 @@ export type Ai14AllDesktopApi = {
 		detach(): Promise<void>;
 		reattach(): Promise<void>;
 		onWindowClosed(listener: (e: { reattach: boolean }) => void): () => void;
+		// Memory insights: the renderer pushes its terminal-registry report; the
+		// preload attaches process metrics. Main drops it unless capture is on
+		// and the sender is a known app window.
+		reportRendererMemory(report: RendererMemoryReport): Promise<void>;
+		openMemory(): Promise<{ target: "overlay" | "window" }>;
+		onShowView(listener: (view: "memory") => void): () => void;
+		// Memory insights reads (`insights:memory*`). Inputs are validated in main;
+		// a bad runId/range/hours resolves { ok: false, reason: "bad-request" }.
+		memory: {
+			runs(): Promise<InsightsReadResult<InsightsMemoryRun[]>>;
+			series(
+				runId: string,
+				range: "1h" | "24h" | "run",
+			): Promise<
+				InsightsReadResult<{
+					points: InsightsMemoryPoint[];
+					terminals: InsightsMemoryTerminalRow[];
+					baselineBytes: number;
+					/** First-to-latest growth over the whole run, independent of range. */
+					runGrowth: { terminals: number; notAttributed: number };
+				}>
+			>;
+			findings(
+				runId: string,
+			): Promise<InsightsReadResult<InsightsMemoryFinding[]>>;
+			typical(
+				runId: string,
+				hours: number[],
+			): Promise<
+				InsightsReadResult<
+					Array<{ hour: number; p25: number; p75: number; runs: number } | null>
+				>
+			>;
+			ack(findingId: string): Promise<{ ok: boolean }>;
+			getStatus(): Promise<InsightsMemoryStatusSnapshot>;
+			onStatus(listener: (s: InsightsMemoryStatusSnapshot) => void): () => void;
+		};
 	};
 	reviewComments: {
 		list(worktreeId: string): Promise<{ comments: ReviewComment[] }>;
@@ -929,6 +1053,8 @@ export type Ai14AllDesktopApi = {
 			arg?: { atMs?: number; idleSeconds?: number },
 		): Promise<{ ok: boolean; error?: string }>;
 		crashWorker(): Promise<{ ok: boolean; error?: string }>;
+		memorySample(): Promise<{ ok: boolean; error?: string }>;
+		seedMemoryFinding(): Promise<{ ok: boolean; error?: string }>;
 	};
 };
 

@@ -128,6 +128,15 @@ import { PluginsPanelDialog } from "../features/plugins/components/PluginsPanelD
 import { PhoneBridgeDialogGate } from "./components/PhoneBridgeDialogGate";
 import { InsightsNotice } from "./components/InsightsNotice.js";
 import { InsightsOverlay } from "../features/insights/InsightsOverlay.js";
+import { useMemoryStatus } from "../features/insights/memory/hooks/use-memory-status.js";
+import { useInsightsOverlayState } from "../features/insights/memory/hooks/use-insights-overlay-state.js";
+import { useRendererMemoryReporter } from "../features/insights/memory/hooks/use-renderer-memory-reporter.js";
+import {
+	buildRendererMemoryReport,
+	collectLiveProcessSessions,
+	processLabelIndex,
+} from "../features/insights/memory/logic/renderer-memory-report.js";
+import { terminalRegistry } from "../features/terminals/logic/terminal-registry.js";
 import type { WorkspaceIndex } from "../features/insights/workspaceRows.js";
 import { SettingsDialog } from "../features/settings/components/SettingsDialog";
 import {
@@ -181,7 +190,14 @@ function AppContent() {
 		handleSidebarResizeStart,
 	} = usePaneResizers({});
 	const [reviewOpen, setReviewOpen] = useState(false);
-	const [insightsOpen, setInsightsOpen] = useState(false);
+	const {
+		open: insightsOpen,
+		initialView: insightsInitialView,
+		viewRequest: insightsViewRequest,
+		openDashboard: openInsightsDashboard,
+		openMemoryView: openInsightsMemoryView,
+		close: closeInsights,
+	} = useInsightsOverlayState();
 	const chipBarRef = useRef<HTMLDivElement>(null);
 	const mainColRef = useRef<HTMLElement>(null);
 	const expandedPortalRef = useRef<ReviewExpandedPortalHandle>(null);
@@ -273,8 +289,8 @@ function AppContent() {
 	// `window.ai14all` and this must not throw there.
 	const handleInsightsDetach = useCallback(() => {
 		void window.ai14all?.insights?.detach();
-		setInsightsOpen(false);
-	}, []);
+		closeInsights();
+	}, [closeInsights]);
 
 	// The detached window's close is reported here for EVERY close path
 	// (detach-close, explicit reattach, and the user's own OS chrome close
@@ -282,9 +298,52 @@ function AppContent() {
 	// overlay — an OS-driven close must not (decision 3: chip state only).
 	useEffect(() => {
 		return window.ai14all?.insights?.onWindowClosed((payload) => {
-			if (payload.reattach) setInsightsOpen(true);
+			if (payload.reattach) openInsightsDashboard();
 		});
-	}, []);
+	}, [openInsightsDashboard]);
+
+	const openInsightsMemory = useCallback(() => {
+		void (async () => {
+			try {
+				const result = await window.ai14all?.insights?.openMemory();
+				if (result?.target === "overlay") openInsightsMemoryView();
+			} catch {
+				// best-effort: the badge click must never throw into React
+			}
+		})();
+	}, [openInsightsMemoryView]);
+
+	const memoryStatus = useMemoryStatus();
+	useRendererMemoryReporter(
+		() =>
+			buildRendererMemoryReport(
+				terminalRegistry.stats(),
+				collectLiveProcessSessions(
+					Object.keys(appWorkspacesRef.current.workspacesById),
+					getWorkspaceStateById,
+				),
+				terminalRegistry.isReleased,
+			),
+		memoryStatus?.captureOn === true,
+	);
+	// Labels span every hydrated workspace (plan decision 5); recomputed only
+	// while the overlay is open and when the workspace state objects change.
+	const insightsProcessLabels = useMemo(
+		() =>
+			insightsOpen
+				? processLabelIndex(
+						collectLiveProcessSessions(
+							Object.keys(appWorkspacesRef.current.workspacesById),
+							getWorkspaceStateById,
+						),
+					)
+				: {},
+		// Active workspace updates change `workspaceState`; inactive ones live in a
+		// shadow ref and surface via `appWorkspaces` identity (switch/register), so
+		// their labels refresh on those changes or a new view request.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+		[insightsOpen, insightsViewRequest, appWorkspaces, workspaceState],
+	);
 
 	const samanthaSliceBuilder = useRef(createSamanthaSliceBuilder());
 	const outputPreviewBuffersRef = useRef<Map<string, string>>(new Map());
@@ -1780,10 +1839,10 @@ function AppContent() {
 				id: "insights.openDashboard",
 				title: "Insights: open dashboard",
 				group: "Insights",
-				run: () => setInsightsOpen(true),
+				run: openInsightsDashboard,
 			},
 		],
-		[setInsightsOpen],
+		[openInsightsDashboard],
 	);
 
 	// Cmd+; / Ctrl+; — toggle note sheet
@@ -2371,7 +2430,8 @@ function AppContent() {
 									.map((w) => w.path)}
 								onOpenPlugins={() => setPluginsDialogOpen(true)}
 								onOpenPhoneBridge={openPhoneBridge}
-								onOpenInsights={() => setInsightsOpen(true)}
+								onOpenInsights={openInsightsDashboard}
+								onOpenInsightsMemory={openInsightsMemory}
 							/>
 
 							<div className="shell-terminal-frame">
@@ -2701,9 +2761,12 @@ function AppContent() {
 							)}
 							{insightsOpen && (
 								<InsightsOverlay
+									key={insightsViewRequest}
 									mainColRef={mainColRef}
 									workspaces={workspaceIndex}
-									onClose={() => setInsightsOpen(false)}
+									initialView={insightsInitialView}
+									processLabels={insightsProcessLabels}
+									onClose={closeInsights}
 									onDetach={handleInsightsDetach}
 									onOpenSettings={() => setSettingsDialogOpen(true)}
 								/>

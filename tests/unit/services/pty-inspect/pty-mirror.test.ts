@@ -170,3 +170,24 @@ describe("PtyMirror trim + dirty tracking", () => {
 		m.dispose();
 	}, 30_000);
 });
+
+describe("PtyMirror rowsHeld", () => {
+	it("counts scrollback rows held in the normal buffer", async () => {
+		const m = new PtyMirror({ cols: 20, rows: 10 });
+		let data = "";
+		for (let i = 0; i < 50; i++) data += `line ${i}\r\n`;
+		await writeAll(m, data);
+		expect(m.rowsHeld).toBeGreaterThanOrEqual(50);
+		m.dispose();
+	});
+
+	it("adds the alternate buffer while the alt screen is active", async () => {
+		const m = new PtyMirror({ cols: 20, rows: 10 });
+		await writeAll(m, "hello\r\n");
+		const normalOnly = m.rowsHeld;
+		await writeAll(m, "\x1b[?1049h");
+		expect(m.altScreen).toBe(true);
+		expect(m.rowsHeld).toBe(normalOnly + m.buffer.length);
+		m.dispose();
+	});
+});

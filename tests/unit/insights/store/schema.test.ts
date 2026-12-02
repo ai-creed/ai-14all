@@ -66,13 +66,14 @@ describe("insights schema migrate", () => {
 			.all()
 			.map((r) => (r as { name: string }).name);
 
-	it("fresh migrate lands at v3: span + anchor indexes added, v1+v2 set intact", () => {
+	it("fresh migrate lands at v4: span + anchor indexes added, v1+v2 set intact", () => {
 		const db = new Database(":memory:");
 		migrate(db);
-		expect(db.pragma("user_version", { simple: true })).toBe(3);
-		// AC4: the full named-index set — v3 must never drop or rename a v1/v2 index.
+		expect(db.pragma("user_version", { simple: true })).toBe(4);
+		// AC4: the full named-index set — v3 must never drop or rename a v1-v3 index.
 		expect(indexes(db)).toEqual([
 			"idx_obs_kind_occstart",
+			"idx_obs_kind_run_ts",
 			"idx_obs_kind_ts",
 			"idx_obs_source_ts",
 			"idx_obs_span",
@@ -92,9 +93,10 @@ describe("insights schema migrate", () => {
 			"INSERT INTO observations (event_id, kind, source, ts_precision, parser_version, schema_version, ingested_at, payload) VALUES ('e1','whisper.workflow','whisper-archiver','exact',1,7,1,'{}')",
 		).run();
 		migrate(db);
-		expect(db.pragma("user_version", { simple: true })).toBe(3);
+		expect(db.pragma("user_version", { simple: true })).toBe(4);
 		expect(indexes(db)).toEqual([
 			"idx_obs_kind_occstart",
+			"idx_obs_kind_run_ts",
 			"idx_obs_kind_ts",
 			"idx_obs_source_ts",
 			"idx_obs_span",
@@ -104,9 +106,9 @@ describe("insights schema migrate", () => {
 		expect(db.prepare("SELECT COUNT(*) c FROM observations").get()).toEqual({
 			c: 1,
 		});
-		// Idempotent at v3 (also proves a resumed/re-run migrate is safe):
+		// Idempotent at v4 (also proves a resumed/re-run migrate is safe):
 		expect(() => migrate(db)).not.toThrow();
-		expect(db.pragma("user_version", { simple: true })).toBe(3);
+		expect(db.pragma("user_version", { simple: true })).toBe(4);
 	});
 
 	it("the retention DELETE uses idx_obs_ts, never a full scan (E1 regression guard)", () => {
@@ -121,7 +123,7 @@ describe("insights schema migrate", () => {
 		expect(plan).not.toMatch(/\bSCAN\b/);
 	});
 
-	it("upgrades a v2 store in place: rows preserved, idempotent at v3", () => {
+	it("upgrades a v2 store in place: rows preserved, idempotent at v4", () => {
 		const db = new Database(":memory:");
 		db.transaction(() => {
 			db.exec(DDL_V1);
@@ -133,12 +135,12 @@ describe("insights schema migrate", () => {
 			"INSERT INTO observations (event_id, kind, source, ts_precision, parser_version, schema_version, ingested_at, payload) VALUES ('e1','app.focused',?, 'exact',1,7,1,'{}')",
 		).run(APP_FOCUS_SOURCE);
 		migrate(db);
-		expect(db.pragma("user_version", { simple: true })).toBe(3);
+		expect(db.pragma("user_version", { simple: true })).toBe(4);
 		expect(db.prepare("SELECT COUNT(*) c FROM observations").get()).toEqual({
 			c: 1,
 		});
 		expect(() => migrate(db)).not.toThrow();
-		expect(db.pragma("user_version", { simple: true })).toBe(3);
+		expect(db.pragma("user_version", { simple: true })).toBe(4);
 	});
 
 	it("span overlap query uses idx_obs_span, never a full scan (AC8)", () => {
@@ -190,5 +192,52 @@ describe("insights schema migrate", () => {
 			.prepare("PRAGMA index_info('idx_obs_kind_occstart')")
 			.all() as Array<{ name: string }>;
 		expect(info.map((r) => r.name)).toEqual(["kind", "occurred_start"]);
+	});
+
+	it("migrates v3 → v4", () => {
+		const db = new Database(":memory:");
+		db.transaction(() => {
+			db.exec(DDL_V1);
+			db.pragma("user_version = 1");
+			db.exec("CREATE INDEX idx_obs_ts ON observations (event_ts)");
+			db.pragma("user_version = 2");
+			db.exec(
+				"CREATE INDEX idx_obs_span ON observations (source, kind, occurred_end, occurred_start); CREATE INDEX idx_obs_kind_occstart ON observations (kind, occurred_start);",
+			);
+			db.pragma("user_version = 3");
+		})();
+		migrate(db);
+		expect(db.pragma("user_version", { simple: true })).toBe(4);
+		const names = (type: string) =>
+			db
+				.prepare("SELECT name FROM sqlite_master WHERE type=?")
+				.all(type)
+				.map((r) => (r as { name: string }).name);
+		expect(names("table")).toContain("memory_findings");
+		expect(names("index")).toEqual(
+			expect.arrayContaining([
+				"idx_memory_findings_run_state",
+				"idx_memory_findings_first_seen",
+				"idx_obs_kind_run_ts",
+			]),
+		);
+		const cols = db
+			.prepare("PRAGMA table_info('memory_findings')")
+			.all()
+			.map((r) => (r as { name: string }).name);
+		expect(cols).toEqual([
+			"finding_id",
+			"app_run_id",
+			"rule",
+			"process",
+			"subject",
+			"severity",
+			"state",
+			"first_seen",
+			"last_seen",
+			"acknowledged_at",
+			"evidence",
+		]);
+		expect(() => migrate(db)).not.toThrow();
 	});
 });

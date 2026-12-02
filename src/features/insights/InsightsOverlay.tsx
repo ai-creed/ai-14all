@@ -30,6 +30,8 @@ function noopReattach(): void {}
 export interface InsightsOverlayProps {
 	mainColRef: React.RefObject<HTMLElement | null>;
 	workspaces: WorkspaceIndex;
+	initialView?: "memory";
+	processLabels?: Record<string, string>;
 	onClose: () => void;
 	onDetach: () => void;
 	onOpenSettings: () => void;
@@ -45,6 +47,8 @@ export interface InsightsOverlayProps {
 export function InsightsOverlay({
 	mainColRef,
 	workspaces,
+	initialView,
+	processLabels,
 	onClose,
 	onDetach,
 	onOpenSettings,
@@ -145,6 +149,8 @@ export function InsightsOverlay({
 			<InsightsDashboard
 				host="overlay"
 				workspaces={workspaces}
+				initialView={initialView}
+				processLabels={processLabels}
 				onClose={onClose}
 				onDetach={onDetach}
 				onReattach={noopReattach}

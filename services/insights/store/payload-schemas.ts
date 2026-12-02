@@ -1,4 +1,11 @@
 import { z } from "zod";
+import {
+	AppMemoryAggPayload,
+	AppMemoryFootprintPayload,
+	AppMemoryMarkerPayload,
+	AppMemoryPayload,
+	AppMemoryWindowPayload,
+} from "../memory/memory-payloads.js";
 
 export const WhisperWorkflowPayload = z
 	.object({
@@ -39,4 +46,11 @@ export const PAYLOAD_SCHEMAS: Record<string, z.ZodTypeAny> = {
 	"app.focused": AppFocusedPayload,
 	"app.engaged": AppEngagedPayload,
 	"app.uptime": AppUptimePayload,
+	"app.memory": AppMemoryPayload,
+	"app.memory.agg": AppMemoryAggPayload,
+	"app.memory.footprint": AppMemoryFootprintPayload,
+	"app.memory.window": AppMemoryWindowPayload,
+	"app.memory.suspend": AppMemoryMarkerPayload,
+	"app.memory.resume": AppMemoryMarkerPayload,
+	"app.memory.run-end": AppMemoryMarkerPayload,
 };

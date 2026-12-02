@@ -8,6 +8,12 @@ import {
 	isInsightsTestSeamEnabled,
 	type InsightsTestSignal,
 } from "../../shared/models/insights-test-seam.js";
+import {
+	RendererMemoryReportSchema,
+	RendererProcessMetricsSchema,
+	type RendererMemoryReport,
+	type RendererProcessMetrics,
+} from "../../shared/models/memory-report.js";
 import type { InsightsHost } from "./services/insights-host.js";
 
 export interface InsightsTestSeam {
@@ -27,6 +33,13 @@ export interface InsightsTestSeam {
 	 * after a worker death instead of only unit-testing the host.
 	 */
 	crashUsageWorker(): void;
+	/**
+	 * Take one main memory sample now. No-op while the sampler is stopped, and
+	 * produces nothing until its async private-bytes read has resolved once.
+	 */
+	memorySample(): void;
+	/** Insert one deterministic memory finding for e2e rendering. */
+	seedMemoryFinding(): void;
 }
 
 // Registers the three renderer-facing insights IPC handlers.
@@ -48,6 +61,39 @@ function normalizeRange(range: unknown): { fromMs: number; toMs: number } {
 	return { fromMs: num(r.fromMs), toMs: num(r.toMs) };
 }
 
+const MEMORY_RUN_ID_MAX = 64;
+const MEMORY_HOURS_MAX = 48;
+const MEMORY_RANGES = new Set(["1h", "24h", "run"]);
+// Mirrors rule-engine findingId(): mw_<MMDD>T<HHMM>_<rule>_<4 hex>.
+const MEMORY_FINDING_ID = /^mw_\d{4}T\d{4}_[a-z-]+_[0-9a-f]{4}$/;
+const BAD_REQUEST = { ok: false, reason: "bad-request" } as const;
+
+function isRunId(v: unknown): v is string {
+	return typeof v === "string" && v.length > 0 && v.length <= MEMORY_RUN_ID_MAX;
+}
+
+function isHours(v: unknown): v is number[] {
+	return (
+		Array.isArray(v) &&
+		v.length <= MEMORY_HOURS_MAX &&
+		v.every((h) => Number.isInteger(h) && h >= 0)
+	);
+}
+
+export type MemoryReportSenderKind = "main-window" | "insights-window";
+
+// Memory report wiring. `classifySender` maps an IPC sender's webContents id to
+// a known app window; anything else (devtools, destroyed windows) is dropped.
+export interface InsightsMemoryIpcOptions {
+	classifySender(id: number): MemoryReportSenderKind | null;
+	isCapturing(): boolean;
+	accept(
+		kind: MemoryReportSenderKind,
+		part: { metrics: RendererProcessMetrics; report: RendererMemoryReport },
+	): void;
+	openMemory(): { target: "overlay" | "window" };
+}
+
 export function registerInsightsIpc(
 	ipcMain: Pick<IpcMain, "handle">,
 	host: Pick<
@@ -59,6 +105,9 @@ export function registerInsightsIpc(
 		| "queryAppTime"
 		| "queryAppTimeSeries"
 		| "coverageAnchors"
+		| "memoryQuery"
+		| "memoryAck"
+		| "getMemoryStatus"
 	>,
 	setInsightsEnabled: (enabled: boolean) => void | Promise<void>,
 	testSeam?: { seam: InsightsTestSeam; env: { AI14ALL_E2E?: string } },
@@ -69,6 +118,7 @@ export function registerInsightsIpc(
 	// window support keeps compiling unchanged.
 	openInsightsWindow?: () => void,
 	closeInsightsWindow?: (reattach: boolean) => void,
+	memory?: InsightsMemoryIpcOptions,
 ): void {
 	ipcMain.handle("insights:setEnabled", async (_event, enabled: unknown) => {
 		await setInsightsEnabled(Boolean(enabled));
@@ -111,6 +161,67 @@ export function registerInsightsIpc(
 		closeInsightsWindow?.(true);
 	});
 
+	// Memory reads and ack need only the host (capture-off reads are served by
+	// the read-only worker), so they register regardless of `memory`.
+	ipcMain.handle("insights:memoryRuns", () =>
+		host.memoryQuery({ name: "memoryRuns" }),
+	);
+	ipcMain.handle(
+		"insights:memorySeries",
+		async (_event, runId: unknown, range: unknown) =>
+			isRunId(runId) && typeof range === "string" && MEMORY_RANGES.has(range)
+				? host.memoryQuery({
+						name: "memorySeries",
+						runId,
+						range: range as "1h" | "24h" | "run",
+					})
+				: BAD_REQUEST,
+	);
+	ipcMain.handle("insights:memoryFindings", async (_event, runId: unknown) =>
+		isRunId(runId)
+			? host.memoryQuery({ name: "memoryFindings", runId })
+			: BAD_REQUEST,
+	);
+	ipcMain.handle(
+		"insights:memoryTypical",
+		async (_event, runId: unknown, hours: unknown) =>
+			isRunId(runId) && isHours(hours)
+				? host.memoryQuery({ name: "memoryTypical", runId, hours })
+				: BAD_REQUEST,
+	);
+	ipcMain.handle("insights:memoryAck", async (_event, findingId: unknown) =>
+		typeof findingId === "string" && MEMORY_FINDING_ID.test(findingId)
+			? host.memoryAck(findingId)
+			: { ok: false },
+	);
+	ipcMain.handle("insights:memoryStatus", () => host.getMemoryStatus());
+
+	if (memory) {
+		// Fire-and-forget report: every rejection path is a silent drop. Order
+		// matters: consent first (capture off => nothing is read), then sender
+		// identity, then strict schema validation of both halves.
+		ipcMain.handle(
+			"insights:reportRendererMemory",
+			(event, payload: unknown) => {
+				if (!memory.isCapturing()) return;
+				const kind = memory.classifySender(event.sender.id);
+				if (!kind) return;
+				const p = (payload ?? {}) as { metrics?: unknown; report?: unknown };
+				const metrics = RendererProcessMetricsSchema.safeParse(p.metrics);
+				const report = RendererMemoryReportSchema.safeParse(p.report);
+				if (!metrics.success || !report.success) return;
+				memory.accept(kind, {
+					metrics: metrics.data,
+					report:
+						kind === "insights-window"
+							? { entries: null, expected: null }
+							: report.data,
+				});
+			},
+		);
+		ipcMain.handle("insights:openMemory", () => memory.openMemory());
+	}
+
 	// Test seam: registered ONLY under the E2E flag, and then it accepts only the
 	// enumerated signals — anything else is rejected without touching the
 	// collector (spec §4 security contract).
@@ -129,6 +240,14 @@ export function registerInsightsIpc(
 		}
 		if (type === "crashUsageWorker") {
 			testSeam.seam.crashUsageWorker();
+			return { ok: true };
+		}
+		if (type === "memorySample") {
+			testSeam.seam.memorySample();
+			return { ok: true };
+		}
+		if (type === "seedMemoryFinding") {
+			testSeam.seam.seedMemoryFinding();
 			return { ok: true };
 		}
 		if (!allowed.has(type)) return { ok: false, error: "unsupported_signal" };

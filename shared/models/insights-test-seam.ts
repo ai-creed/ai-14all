@@ -31,6 +31,15 @@ export interface InsightsTestBridge {
 	crashWorker(): Promise<{ ok: boolean; error?: string }>;
 	/** Kill the USAGE worker (a different utilityProcess) the same way. */
 	crashUsageWorker(): Promise<{ ok: boolean; error?: string }>;
+	/**
+	 * Take one main-process memory sample now. A no-op while the sampler is
+	 * stopped (capture off), and it yields nothing until the sampler's async
+	 * private-bytes read has resolved once, so callers should wait briefly or
+	 * call it twice.
+	 */
+	memorySample(): Promise<{ ok: boolean; error?: string }>;
+	/** Insert one deterministic memory finding so the e2e can render it. */
+	seedMemoryFinding(): Promise<{ ok: boolean; error?: string }>;
 }
 
 /**
@@ -65,5 +74,14 @@ export function buildInsightsTestBridge(
 				ok: boolean;
 				error?: string;
 			}>,
+		memorySample: () =>
+			invoke(INSIGHTS_TEST_CHANNEL, { type: "memorySample" }) as Promise<{
+				ok: boolean;
+				error?: string;
+			}>,
+		seedMemoryFinding: () =>
+			invoke(INSIGHTS_TEST_CHANNEL, {
+				type: "seedMemoryFinding",
+			}) as Promise<{ ok: boolean; error?: string }>,
 	};
 }

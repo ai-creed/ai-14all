@@ -22,6 +22,7 @@ import { RhythmChart } from "./widgets/RhythmChart.js";
 import { RunsChart } from "./widgets/RunsChart.js";
 import { TokenBurnChart } from "./widgets/TokenBurnChart.js";
 import { WorkspaceTable } from "./widgets/WorkspaceTable.js";
+import { MemoryView } from "./memory/components/MemoryView.js";
 
 const RANGES: RangeKey[] = ["today", "7d", "30d", "all"];
 const EMPTY_DOMAIN = { mode: "day" as const, edges: [] as number[] };
@@ -34,6 +35,8 @@ function formatUpdatedAt(updatedAt: number | null): string {
 export function InsightsDashboard({
 	host,
 	workspaces,
+	initialView,
+	processLabels = {},
 	onClose,
 	onDetach,
 	onReattach,
@@ -41,15 +44,23 @@ export function InsightsDashboard({
 }: {
 	host: "overlay" | "window";
 	workspaces: WorkspaceIndex;
+	initialView?: "memory";
+	/** Live process-session labels for the memory view's terminals table. */
+	processLabels?: Record<string, string>;
 	onClose: () => void;
 	onDetach: () => void;
 	onReattach: () => void;
 	onOpenSettings: () => void;
 }): React.ReactElement {
-	const data = useInsightsDashboardData(workspaces);
+	const data = useInsightsDashboardData(workspaces, initialView);
 	const domain = data.domain ?? EMPTY_DOMAIN;
-	const showStats = data.status === "loading" || data.status === "live";
-	const stateSuffix = data.status !== "live" ? ` state-${data.status}` : "";
+	const isMemory = data.view === "memory";
+	const showStats =
+		!isMemory && (data.status === "loading" || data.status === "live");
+	// The memory view owns its own states; the overview status must not hide
+	// its blocks through the `.idb-shell.state-*` selectors.
+	const stateSuffix =
+		!isMemory && data.status !== "live" ? ` state-${data.status}` : "";
 
 	return (
 		<div
@@ -90,19 +101,28 @@ export function InsightsDashboard({
 						>
 							workspaces
 						</button>
+						<button
+							type="button"
+							className={data.view === "memory" ? "on" : ""}
+							onClick={() => data.setView("memory")}
+						>
+							memory
+						</button>
 					</div>
-					<div className="idb-seg">
-						{RANGES.map((r) => (
-							<button
-								key={r}
-								type="button"
-								className={data.range === r ? "on" : ""}
-								onClick={() => data.setRange(r)}
-							>
-								{r}
-							</button>
-						))}
-					</div>
+					{!isMemory && (
+						<div className="idb-seg">
+							{RANGES.map((r) => (
+								<button
+									key={r}
+									type="button"
+									className={data.range === r ? "on" : ""}
+									onClick={() => data.setRange(r)}
+								>
+									{r}
+								</button>
+							))}
+						</div>
+					)}
 					<span className="spacer" />
 					{host === "overlay" && (
 						<button
@@ -175,11 +195,15 @@ export function InsightsDashboard({
 					</div>
 				)}
 
-				{data.status === "loading" && (
+				{isMemory && (
+					<MemoryView processLabels={processLabels} workspaces={workspaces} />
+				)}
+
+				{!isMemory && data.status === "loading" && (
 					<div className="idb-loading-line">querying local store…</div>
 				)}
 
-				{data.status === "empty" && (
+				{!isMemory && data.status === "empty" && (
 					<div className="idb-state idb-state--empty">
 						<span className="glyph">◌</span>
 						<div className="h">no insights data yet</div>
@@ -193,7 +217,7 @@ export function InsightsDashboard({
 					</div>
 				)}
 
-				{data.status === "error" && (
+				{!isMemory && data.status === "error" && (
 					<div className="idb-state idb-state--error">
 						<span className="glyph">!</span>
 						{/* Name the store that ACTUALLY failed. Three of the hook's five

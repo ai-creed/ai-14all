@@ -1,10 +1,23 @@
 import type { Completeness, WhisperRunRow } from "./store/views.js";
 import type { ObservationInput } from "./store/observations.js";
+import type { MemoryStatus } from "./memory/rule-engine.js";
 
 export interface InsightsWorkerConfig {
 	userDataDir: string;
 	whisperDbPath: string | null;
 	pollIntervalMs: number;
+	/**
+	 * `read-only` serves memory reads while capture is off: no tick, no
+	 * migrate, DB opened readonly.
+	 */
+	mode: "capture" | "read-only";
+}
+
+/** A `monitor` line for the memory warning log, raised outside the worker. */
+export interface MemoryMonitorDetail {
+	source: "sampler" | "worker" | "footprint";
+	message: string;
+	ms?: number;
 }
 
 // Slimmed to the fields with a consumer (E1): the host reads firstCaptureAt
@@ -40,7 +53,11 @@ export type InsightsQuery =
 	| { name: "whisperRuns"; range: { fromMs: number; toMs: number } }
 	| { name: "appTime"; range: { fromMs: number; toMs: number } }
 	| { name: "appTimeSeries"; bucketEdgesMs: number[] }
-	| { name: "coverageAnchors" };
+	| { name: "coverageAnchors" }
+	| { name: "memoryRuns" }
+	| { name: "memorySeries"; runId: string; range: "1h" | "24h" | "run" }
+	| { name: "memoryFindings"; runId: string }
+	| { name: "memoryTypical"; runId: string; hours: number[] };
 
 export type MainToInsightsWorker =
 	| { kind: "config"; config: InsightsWorkerConfig }
@@ -50,7 +67,10 @@ export type MainToInsightsWorker =
 	// Live-producer delivery (spec §6). The worker inserts it in one transaction
 	// and acks by id only after that transaction commits.
 	| { kind: "producerEvent"; eventId: string; observation: ObservationInput }
-	| { kind: "flush" };
+	| { kind: "flush" }
+	| { kind: "memoryAck"; findingId: string }
+	| { kind: "memoryMonitor"; detail: MemoryMonitorDetail }
+	| { kind: "memorySeedFindingForTest" };
 
 export type InsightsWorkerToMain =
 	| { kind: "status"; status: InsightsStatus }
@@ -64,6 +84,8 @@ export type InsightsWorkerToMain =
 	| { kind: "appTimeResult"; requestId: string; result: AppTimeResult }
 	| { kind: "seriesResult"; requestId: string; result: AppTimeSeriesResult }
 	| { kind: "anchorsResult"; requestId: string; result: CoverageAnchorsResult }
+	| { kind: "memoryStatus"; status: MemoryStatus }
+	| { kind: "memoryResult"; requestId: string; result: unknown }
 	| { kind: "ack"; eventId: string }
 	| { kind: "storeClosed"; requestId: string }
 	| { kind: "firstCapture" }

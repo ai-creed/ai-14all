@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { IpcMain } from "electron";
+import Database from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
 import {
 	applyInsightsConsent,
@@ -10,6 +11,9 @@ import {
 } from "../../../electron/main/insights-ipc.js";
 import type { InsightsHost } from "../../../electron/main/services/insights-host.js";
 import { SettingsService } from "../../../services/settings/settings-service.js";
+import { assembleMemorySample } from "../../../services/insights/memory/assemble-sample.js";
+import { insertObservation } from "../../../services/insights/store/observations.js";
+import { migrate } from "../../../services/insights/store/schema.js";
 import type { PersistedSettingsV1 } from "../../../shared/models/persisted-settings.js";
 import {
 	buildInsightsTestBridge,
@@ -32,6 +36,9 @@ type InsightsIpcHost = Pick<
 	| "queryAppTime"
 	| "queryAppTimeSeries"
 	| "coverageAnchors"
+	| "memoryQuery"
+	| "memoryAck"
+	| "getMemoryStatus"
 >;
 
 // Minimal ipcMain double: records handle() registrations and lets tests invoke
@@ -73,6 +80,9 @@ describe("insights IPC", () => {
 			queryAppTime: vi.fn(),
 			queryAppTimeSeries: vi.fn(),
 			coverageAnchors: vi.fn(),
+			memoryQuery: vi.fn(),
+			memoryAck: vi.fn(),
+			getMemoryStatus: vi.fn(),
 		};
 		const setInsightsEnabled = vi.fn();
 		registerInsightsIpc(asIpc(ipc), host, setInsightsEnabled);
@@ -240,6 +250,8 @@ describe("insights seam guard + appTime query", () => {
 				signal: vi.fn(),
 				crashWorker: vi.fn(),
 				crashUsageWorker: vi.fn(),
+				memorySample: vi.fn(),
+				seedMemoryFinding: vi.fn(),
 			},
 			env: {},
 		});
@@ -275,6 +287,47 @@ describe("insights seam guard + appTime query", () => {
 		});
 	});
 
+	it("memorySample and seedMemoryFinding route to their own seam methods under the flag", () => {
+		const ipc = stubIpcMain();
+		const seam = {
+			signal: vi.fn(),
+			crashWorker: vi.fn(),
+			crashUsageWorker: vi.fn(),
+			memorySample: vi.fn(),
+			seedMemoryFinding: vi.fn(),
+		};
+		registerInsightsIpc(asIpc(ipc), host(), vi.fn(), {
+			seam,
+			env: { AI14ALL_E2E: "1" },
+		});
+		expect(ipc.invoke(INSIGHTS_TEST_CHANNEL, { type: "memorySample" })).toEqual(
+			{ ok: true },
+		);
+		expect(seam.memorySample).toHaveBeenCalledTimes(1);
+		expect(seam.seedMemoryFinding).not.toHaveBeenCalled();
+		expect(
+			ipc.invoke(INSIGHTS_TEST_CHANNEL, { type: "seedMemoryFinding" }),
+		).toEqual({ ok: true });
+		expect(seam.seedMemoryFinding).toHaveBeenCalledTimes(1);
+		expect(seam.signal).not.toHaveBeenCalled();
+	});
+
+	it("memorySample and seedMemoryFinding are refused without the flag, seam untouched", () => {
+		const ipc = stubIpcMain();
+		const seam = {
+			signal: vi.fn(),
+			crashWorker: vi.fn(),
+			crashUsageWorker: vi.fn(),
+			memorySample: vi.fn(),
+			seedMemoryFinding: vi.fn(),
+		};
+		registerInsightsIpc(asIpc(ipc), host(), vi.fn(), { seam, env: {} });
+		// Channel is not registered at all; the seam must stay untouched.
+		expect(ipc.has(INSIGHTS_TEST_CHANNEL)).toBe(false);
+		expect(seam.memorySample).not.toHaveBeenCalled();
+		expect(seam.seedMemoryFinding).not.toHaveBeenCalled();
+	});
+
 	it("with the flag it accepts ONLY enumerated signals and rejects anything else", () => {
 		expect(isInsightsTestSeamEnabled({ AI14ALL_E2E: "1" })).toBe(true);
 		const ipc = stubIpcMain();
@@ -282,6 +335,8 @@ describe("insights seam guard + appTime query", () => {
 			signal: vi.fn(),
 			crashWorker: vi.fn(),
 			crashUsageWorker: vi.fn(),
+			memorySample: vi.fn(),
+			seedMemoryFinding: vi.fn(),
 		};
 		registerInsightsIpc(asIpc(ipc), host(), vi.fn(), {
 			seam,
@@ -336,5 +391,190 @@ describe("insights seam guard + appTime query", () => {
 			error: "unsupported_signal",
 		});
 		expect(seam.signal).not.toHaveBeenCalled(); // no collector input from a rejected signal
+	});
+
+	describe("memory report channel", () => {
+		const metrics = {
+			pid: 1,
+			privateBytes: 2,
+			heapUsedBytes: 3,
+			heapTotalBytes: 4,
+			blinkAllocatedBytes: 5,
+			blinkTotalBytes: 6,
+		};
+		const entry = {
+			sessionId: "s1",
+			rowsHeld: 1,
+			cols: 80,
+			altScreen: false,
+			attached: true,
+			released: false,
+			processSessionId: null,
+			workspaceId: null,
+			worktreeId: null,
+			provider: null,
+			removed: false,
+		};
+		const report = {
+			entries: [entry],
+			expected: [{ terminalSessionId: "t", processSessionId: "p" }],
+		};
+
+		function setup(
+			over: {
+				kind?: "main-window" | "insights-window" | null;
+				capturing?: boolean;
+			} = {},
+		) {
+			const ipc = stubIpcMain();
+			const handlers = new Map<string, IpcHandler>();
+			const rawIpc = {
+				handle: (c: string, fn: IpcHandler) => {
+					handlers.set(c, fn);
+					ipc.handle(c, fn);
+				},
+			} as unknown as Pick<IpcMain, "handle">;
+			const memory = {
+				classifySender: vi.fn(() =>
+					"kind" in over ? (over.kind ?? null) : ("main-window" as const),
+				),
+				isCapturing: vi.fn(() => over.capturing ?? true),
+				accept: vi.fn(),
+				openMemory: vi.fn(() => ({ target: "window" as const })),
+			};
+			registerInsightsIpc(
+				rawIpc,
+				{} as InsightsIpcHost,
+				vi.fn(),
+				undefined,
+				undefined,
+				undefined,
+				memory,
+			);
+			const send = (payload: unknown) =>
+				handlers.get("insights:reportRendererMemory")!(
+					{ sender: { id: 7 } },
+					payload,
+				);
+			return { memory, send, handlers };
+		}
+
+		it("drops reports from an unknown sender", () => {
+			const { memory, send } = setup({ kind: null });
+			send({ metrics, report });
+			expect(memory.classifySender).toHaveBeenCalledWith(7);
+			expect(memory.accept).not.toHaveBeenCalled();
+		});
+
+		it("drops reports while capture is off", () => {
+			const { memory, send } = setup({ capturing: false });
+			send({ metrics, report });
+			expect(memory.accept).not.toHaveBeenCalled();
+		});
+
+		it("drops reports with an extra label field", () => {
+			const { memory, send } = setup();
+			send({
+				metrics,
+				report: { ...report, entries: [{ ...entry, label: "x" }] },
+			});
+			send({ metrics: { ...metrics, extra: 1 }, report });
+			send(null);
+			expect(memory.accept).not.toHaveBeenCalled();
+		});
+
+		it("accepts a main-window report as-is", () => {
+			const { memory, send } = setup();
+			send({ metrics, report });
+			expect(memory.accept).toHaveBeenCalledWith("main-window", {
+				metrics,
+				report,
+			});
+		});
+
+		it("sanitizes hostile ids so the resulting sample can be stored", () => {
+			const { memory, send } = setup();
+			const long = "x".repeat(500);
+			send({
+				metrics,
+				report: {
+					entries: [
+						{
+							...entry,
+							processSessionId: "/Users/me/repo",
+							workspaceId: "~x",
+							worktreeId: "C:\\x",
+							provider: "p".repeat(65),
+						},
+						{ ...entry, sessionId: "a/b" },
+						{ ...entry, sessionId: long },
+						{ ...entry, sessionId: "s2", workspaceId: "D:/x", provider: "~p" },
+					],
+					expected: [
+						{ terminalSessionId: "t", processSessionId: "p" },
+						{ terminalSessionId: "\\\\host\\x", processSessionId: "p" },
+						{ terminalSessionId: "t2", processSessionId: long },
+					],
+				},
+			});
+			const accepted = memory.accept.mock.calls[0]?.[1] as {
+				metrics: typeof metrics;
+				report: never;
+			};
+			expect(accepted.report).toEqual({
+				entries: [
+					{
+						...entry,
+						processSessionId: null,
+						workspaceId: null,
+						worktreeId: null,
+						provider: null,
+					},
+					{ ...entry, sessionId: "s2", workspaceId: null, provider: null },
+				],
+				expected: [{ terminalSessionId: "t", processSessionId: "p" }],
+			});
+			const db = new Database(":memory:");
+			migrate(db);
+			const ts = 1_000_000;
+			const sample = assembleMemorySample({
+				ts,
+				appRunId: "run-1",
+				processes: [],
+				main: {
+					privateBytes: 1,
+					heapUsed: 1,
+					heapTotal: 1,
+					external: 1,
+					arrayBuffers: 1,
+				},
+				mirrors: {
+					records: [],
+					expectedMainSessionIds: [],
+					duplicateMirrorIds: [],
+				},
+				mainWindow: { receivedAt: ts, ...accepted },
+				insightsWindow: null,
+				insightsWindowOpen: false,
+			});
+			expect(insertObservation(db, { ...sample, ingestedAt: ts })).toBe(true);
+		});
+
+		it("forces entries/expected null for the insights window", () => {
+			const { memory, send } = setup({ kind: "insights-window" });
+			send({ metrics, report });
+			expect(memory.accept).toHaveBeenCalledWith("insights-window", {
+				metrics,
+				report: { entries: null, expected: null },
+			});
+		});
+
+		it("insights:openMemory returns the callback value", () => {
+			const { memory, handlers } = setup();
+			expect(handlers.get("insights:openMemory")!({})).toEqual({
+				target: "window",
+			});
+			expect(memory.openMemory).toHaveBeenCalled();
+		});
 	});
 });

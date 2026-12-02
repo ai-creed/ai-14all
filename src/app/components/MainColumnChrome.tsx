@@ -16,6 +16,8 @@ import { NoteSheet } from "../../features/workspace/components/NoteSheet";
 import { PhoneBridgeEntryButton } from "./PhoneBridgeEntryButton";
 import { SessionChipBar } from "../../features/workspace/components/SessionChipBar";
 import { UsageStrip } from "../../features/telemetry/UsageStrip";
+import { useMemoryStatus } from "../../features/insights/memory/hooks/use-memory-status";
+import { memoryBadgeLabel } from "../../features/insights/memory/logic/memory-badge";
 import { useUsageSnapshot } from "../../features/telemetry/use-usage-snapshot";
 import { displayTitle } from "../../features/workspace/logic/session-display-title";
 import type { WorkspaceAction } from "../../features/workspace/logic/workspace-state";
@@ -66,6 +68,8 @@ type Props = {
 	onOpenPhoneBridge: () => void;
 	/** Opens the insights dashboard overlay. Wired to a button beside the Plugins button. */
 	onOpenInsights: () => void;
+	/** Opens the dashboard on the memory tab; used when the chip shows a memory badge. */
+	onOpenInsightsMemory?: () => void;
 };
 
 /**
@@ -104,9 +108,11 @@ export function MainColumnChrome(props: Props): React.ReactElement {
 		onOpenPlugins,
 		onOpenPhoneBridge,
 		onOpenInsights,
+		onOpenInsightsMemory,
 	} = props;
 
 	const usageSnapshot = useUsageSnapshot();
+	const memoryBadge = memoryBadgeLabel(useMemoryStatus());
 
 	return (
 		<>
@@ -173,8 +179,14 @@ export function MainColumnChrome(props: Props): React.ReactElement {
 								<button
 									type="button"
 									className="shell-chip-bar__action insights-entry-button"
-									title="Insights dashboard"
-									onClick={onOpenInsights}
+									data-testid="insights-entry-button"
+									title={memoryBadge?.label ?? "Insights dashboard"}
+									aria-label={memoryBadge?.label}
+									onClick={
+										memoryBadge
+											? (onOpenInsightsMemory ?? onOpenInsights)
+											: onOpenInsights
+									}
 								>
 									<span
 										className="shell-chip-bar__action-icon app-nf"
@@ -183,6 +195,13 @@ export function MainColumnChrome(props: Props): React.ReactElement {
 										◫
 									</span>
 									Insights
+									{memoryBadge && (
+										<span
+											className="insights-entry-button__dot"
+											data-level={memoryBadge.level}
+											aria-hidden="true"
+										/>
+									)}
 								</button>
 								<PhoneBridgeEntryButton onOpen={onOpenPhoneBridge} />
 							</>

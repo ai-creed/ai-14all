@@ -3,9 +3,11 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { utilityProcess, type UtilityProcess } from "electron";
 import type {
+	InsightsQuery,
 	InsightsWorkerConfig,
 	MainToInsightsWorker,
 	InsightsWorkerToMain,
+	MemoryMonitorDetail,
 } from "../../../services/insights/worker-protocol.js";
 import type {
 	Completeness,
@@ -20,6 +22,22 @@ import type {
 	CoverageAnchorsResult,
 } from "../../../services/insights/worker-protocol.js";
 import type { InsightsReadResult } from "../../../shared/contracts/commands.js";
+import type { MemoryStatus } from "../../../services/insights/memory/rule-engine.js";
+import { MemoryWarningLog } from "../../../services/insights/memory/memory-warning-log.js";
+
+export type MemoryQuery = Extract<
+	InsightsQuery,
+	{ name: "memoryRuns" | "memorySeries" | "memoryFindings" | "memoryTypical" }
+>;
+
+/** What the renderer needs to know about memory capture: consent plus the
+ *  worker's latest status (null until the first report, and while capture is off). */
+export type MemoryStatusSnapshot = {
+	captureOn: boolean;
+	status: MemoryStatus | null;
+};
+
+export const INSIGHTS_MEMORY_STATUS_CHANNEL = "insights:memoryStatus";
 
 /** The typed read-contract result (spec §10.4): the runs in a range plus a
  *  coverage completeness flag. Mirrors the worker's `queryResult` payload. */
@@ -59,6 +77,10 @@ const CLOSE_STORE_TIMEOUT_MS = 2000;
 // How long to wait for a queryResult before falling back to an empty result, so
 // a wedged worker can never hang a read (mirrors CLOSE_STORE_TIMEOUT_MS).
 const QUERY_TIMEOUT_MS = 2000;
+
+// The read-only worker (memory reads while capture is off) is killed this long
+// after the last query it was handed.
+const READ_WORKER_IDLE_MS = 30_000;
 
 // Ceiling on the automatic crash re-fork. A worker that dies on every start
 // (corrupt store, disk full, EACCES) would otherwise be re-forked forever at
@@ -174,6 +196,23 @@ export class InsightsHost {
 	private idleWaiters: Array<() => void> = [];
 	private generation = 0;
 	private appTimeSeq = 0;
+	private memorySeq = 0;
+	private memoryStatus: MemoryStatus | null = null;
+	private pendingMemory = new Map<
+		string,
+		(r: InsightsReadResult<unknown>) => void
+	>();
+	// Read-only worker for memory reads while capture is off (no capture worker).
+	// Only memory `query` messages are posted to it (delete-all kills it rather
+	// than closing its store), and only their replies are awaited. Never re-forked
+	// automatically: the next read forks.
+	private readProc: UtilityProcess | null = null;
+	private readSpawned = false;
+	private readQueue: MainToInsightsWorker[] = [];
+	// requestIds in `pendingMemory` that were handed to the read worker, so
+	// killing it can settle exactly those.
+	private readRequests = new Set<string>();
+	private readIdleTimer: ReturnType<typeof setTimeout> | null = null;
 	private pendingAppTime = new Map<
 		string,
 		(r: InsightsReadResult<AppTimeResult>) => void
@@ -216,6 +255,7 @@ export class InsightsHost {
 			userDataDir: this.opts.userDataDir,
 			whisperDbPath: this.opts.whisperDbPath,
 			pollIntervalMs: this.opts.pollIntervalMs,
+			mode: "capture",
 		};
 	}
 
@@ -321,11 +361,14 @@ export class InsightsHost {
 			// Capture-time consent: the flag flips FIRST, synchronously, so no
 			// engagement can be produced at or after this instant (spec §6/AC5).
 			this.enabled = enabled;
+			if (!enabled) this.memoryStatus = null;
+			this.pushMemoryStatus();
 			if (enabled) {
 				// A prior drain closed that worker's store, so it can never write
 				// again: replace it. This teardown belongs to the ENABLE — the
 				// superseded disable itself performed none (spec §6/§11).
 				if (this.storeDrained && this.proc) this.stopWorker();
+				this.stopReadWorker();
 				this.start();
 				this.collector?.start();
 				return;
@@ -394,6 +437,9 @@ export class InsightsHost {
 				console.error(
 					`[insights] worker exited ${this.consecutiveReforks} times in a row without ever reporting in (a boot failure: corrupt store, disk full, EACCES); giving up on the automatic re-fork. Capture stays off until consent is toggled or the app restarts.`,
 				);
+				// Nothing evaluates memory now: the badge must not keep a stale level.
+				this.memoryStatus = null;
+				this.pushMemoryStatus();
 				return;
 			}
 			this.consecutiveReforks += 1;
@@ -516,6 +562,18 @@ export class InsightsHost {
 			}
 			return;
 		}
+		if (msg.kind === "memoryStatus") {
+			// A report that lands after consent was withdrawn, or while a wipe is
+			// deleting the store it describes, is stale: drop it.
+			if (!this.enabled || this.wiping) return;
+			this.memoryStatus = msg.status;
+			this.pushMemoryStatus();
+			return;
+		}
+		if (msg.kind === "memoryResult") {
+			this.pendingMemory.get(msg.requestId)?.({ ok: true, data: msg.result });
+			return;
+		}
 		if (msg.kind === "firstCapture") {
 			this.maybeDeliverNotice();
 			return;
@@ -561,8 +619,130 @@ export class InsightsHost {
 			this.pendingAppTime.get(msg.requestId)?.(failure);
 			this.pendingSeries.get(msg.requestId)?.(failure);
 			this.pendingAnchors.get(msg.requestId)?.(failure);
+			this.pendingMemory.get(msg.requestId)?.(failure);
 			return;
 		}
+	}
+
+	private startReadWorker(): UtilityProcess {
+		const proc = (this.opts.forkWorker ?? (() => this.defaultFork()))();
+		this.readProc = proc;
+		this.readSpawned = false;
+		this.readQueue = [];
+		proc.on("message", (msg: InsightsWorkerToMain) => {
+			if (this.readProc !== proc) return;
+			if (msg.kind === "memoryResult")
+				this.pendingMemory.get(msg.requestId)?.({ ok: true, data: msg.result });
+			else if (msg.kind === "queryError")
+				this.pendingMemory.get(msg.requestId)?.({
+					ok: false,
+					reason: "query-failed",
+				});
+		});
+		proc.on("spawn", () => {
+			if (this.readProc !== proc) return;
+			this.readSpawned = true;
+			proc.postMessage({
+				kind: "config",
+				config: { ...this.buildConfig(), mode: "read-only" },
+			});
+			for (const m of this.readQueue) proc.postMessage(m);
+			this.readQueue = [];
+		});
+		proc.on("exit", () => {
+			// A deliberate stop already dropped the handle, so only a crash gets here.
+			if (this.readProc !== proc) return;
+			console.error(
+				"[insights] read-only worker exited unexpectedly (corrupt or locked store?); the next memory read forks a new one.",
+			);
+			this.dropReadWorker();
+		});
+		return proc;
+	}
+
+	private postToReadWorker(msg: MainToInsightsWorker): void {
+		const proc = this.readProc ?? this.startReadWorker();
+		if (this.readSpawned) proc.postMessage(msg);
+		else this.readQueue.push(msg);
+		if (this.readIdleTimer) clearTimeout(this.readIdleTimer);
+		this.readIdleTimer = setTimeout(
+			() => this.stopReadWorker(),
+			READ_WORKER_IDLE_MS,
+		);
+	}
+
+	private stopReadWorker(): void {
+		const proc = this.readProc;
+		if (!proc) return;
+		this.dropReadWorker();
+		proc.kill();
+	}
+
+	// Forget the read worker and settle whatever it still owed as `busy`.
+	private dropReadWorker(): void {
+		this.readProc = null;
+		this.readSpawned = false;
+		this.readQueue = [];
+		if (this.readIdleTimer) clearTimeout(this.readIdleTimer);
+		this.readIdleTimer = null;
+		const owed = [...this.readRequests];
+		this.readRequests.clear();
+		for (const id of owed)
+			this.pendingMemory.get(id)?.({ ok: false, reason: "busy" });
+	}
+
+	getMemoryStatus(): MemoryStatusSnapshot {
+		return { captureOn: this.enabled, status: this.memoryStatus };
+	}
+
+	private pushMemoryStatus(): void {
+		this.opts.send(INSIGHTS_MEMORY_STATUS_CHANNEL, this.getMemoryStatus());
+	}
+
+	// Correlated memory read. Same envelope, timeout and busy semantics as
+	// `query`. With no capture worker it goes to the read-only worker (forked on
+	// demand), so stored findings stay readable while capture is off.
+	memoryQuery<T>(q: MemoryQuery): Promise<InsightsReadResult<T>> {
+		if (this.wiping) return Promise.resolve({ ok: false, reason: "busy" });
+		const requestId = `m-${++this.memorySeq}`;
+		const viaReadWorker = !this.proc;
+		return new Promise<InsightsReadResult<T>>((resolve) => {
+			const settle = (result: InsightsReadResult<unknown>): void => {
+				if (!this.pendingMemory.delete(requestId)) return;
+				this.readRequests.delete(requestId);
+				clearTimeout(timer);
+				resolve(result as InsightsReadResult<T>);
+			};
+			this.pendingMemory.set(requestId, settle);
+			const timer = setTimeout(
+				() => settle({ ok: false, reason: "timeout" }),
+				QUERY_TIMEOUT_MS,
+			);
+			const msg: MainToInsightsWorker = { kind: "query", requestId, query: q };
+			if (viaReadWorker) {
+				this.readRequests.add(requestId);
+				this.postToReadWorker(msg);
+			} else this.post(msg);
+		});
+	}
+
+	// Fire-and-forget: the worker posts the resulting status itself. Refused
+	// while consent is off, including a disable's drain window.
+	memoryAck(findingId: string): Promise<{ ok: boolean }> {
+		if (this.wiping || !this.enabled || !this.proc)
+			return Promise.resolve({ ok: false });
+		this.post({ kind: "memoryAck", findingId });
+		return Promise.resolve({ ok: true });
+	}
+
+	reportMemoryMonitor(detail: MemoryMonitorDetail): void {
+		if (!this.proc) return;
+		this.post({ kind: "memoryMonitor", detail });
+	}
+
+	seedMemoryFindingForTest(): void {
+		if (!this.proc) return;
+		this.post({ kind: "memorySeedFindingForTest" });
 	}
 
 	/** Renderer ack (insights:noticeAck). Sets the in-process `acknowledged` guard synchronously — so
@@ -751,9 +931,13 @@ export class InsightsHost {
 			// Steps 1-3 run under the wipe gate, so `produce`/`query` cannot touch a
 			// half-deleted store and no span captured meanwhile survives (spec §6).
 			this.wiping = true;
+			this.memoryStatus = null;
+			this.pushMemoryStatus();
 			try {
 				this.collector?.stop(); // (1) pause: spans are dropped — the store is about to go
 				this.outbox.clear(); // (2) discard: nothing pre-wipe may replay
+				// The read-only worker holds the DB open; it must be gone before rm.
+				this.stopReadWorker();
 				if (this.proc) {
 					await new Promise<void>((resolve) => {
 						let done = false;
@@ -773,6 +957,7 @@ export class InsightsHost {
 					this.stopWorker();
 				}
 				await rm(this.insightsDir, { recursive: true, force: true }); // (3) wipe
+				MemoryWarningLog.truncate(join(this.opts.userDataDir, "logs"));
 			} catch (err) {
 				console.error(
 					"[insights] delete-all failed; the store may still be on disk. Capture is restarted anyway.",

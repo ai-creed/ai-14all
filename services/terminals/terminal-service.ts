@@ -497,6 +497,19 @@ export class TerminalService {
 		return this.mirrorsBySession.get(sessionId);
 	}
 
+	/** Read-only snapshot for memory sampling; no ownership change. */
+	memoryMirrors(): Array<{ sessionId: string; mirror: PtyMirror }> {
+		return [...this.mirrorsBySession].map(([sessionId, mirror]) => ({
+			sessionId,
+			mirror,
+		}));
+	}
+
+	/** Ids of sessions whose PTY is still alive. */
+	liveSessionIds(): Set<string> {
+		return new Set(this.sessions.keys());
+	}
+
 	/**
 	 * Adopts the mirror: the service keeps teeing data/resize into it for as
 	 * long as the PTY lives, but no longer disposes it on exit — the caller
