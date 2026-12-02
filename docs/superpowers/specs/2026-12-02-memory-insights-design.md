@@ -531,6 +531,8 @@ Must pass the ai-14all-ux-design conformance checklist in dark, light, warm and 
      that fails, boot's windows stay in memory and those samples stay unmarked. Any later write of a
      window holding an unmarked sample commits with the marker or not at all (the monitor then
      rebuilds from the database on the next apply); a saved checkpoint row clears the unmarked state.
+     A boot that cannot store its reconciled windows keeps the monitor dirty, so the next sample (or
+     hourly pass) retries the reconciliation; hourly thinning waits until those windows are stored.
      Replaying from an older checkpoint is exact, only longer (at most about 2 h of samples).
    - **Late samples.** A late sample inside the last 60 min rebuilds rule state from the newest
      checkpoint before it (the anchor at worst), then evaluates the newest sample live, so a late
