@@ -10,6 +10,7 @@ import {
 	type Stat,
 	type TerminalAgg,
 } from "./memory-payloads.js";
+import { noteMemoryRewrite } from "./memory-revision.js";
 import { MEMORY_RULES } from "./memory-rules.js";
 import {
 	estimateBytes,
@@ -389,6 +390,7 @@ export function thinMemory(
 			if (!wrote) throw new Error(`insights: ${eventId} already taken`);
 		} else if (merged > 0) {
 			update.run(JSON.stringify(AppMemoryAggPayload.parse(agg)), eventId);
+			noteMemoryRewrite(db, appRunId);
 		}
 		for (const row of group) del.run(row.event_id);
 		return {

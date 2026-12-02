@@ -5,6 +5,7 @@ import {
 	type AppMemory,
 	type AppMemoryAgg,
 } from "../../../../services/insights/memory/memory-payloads.js";
+import { memoryRewrites } from "../../../../services/insights/memory/memory-revision.js";
 import {
 	isRepresented,
 	thinMemory,
@@ -207,6 +208,23 @@ describe("thinMemory", () => {
 		expect(agg.series.main.last).toBe(120_000_000);
 		expect(rawCount(d)).toBe(0);
 		expect(isRepresented(d, RUN, B0 + 90_000)).toBe(true);
+	});
+
+	it("counts a rewrite of the run only when a late sample changes an aggregate", () => {
+		const d = db();
+		insertRaw(d, B0 + 30_000, withMainBytes(100_000_000));
+		insertRaw(d, B0 + 90_000, withMainBytes(120_000_000));
+		thinMemory(d, NOW, noCarry);
+		expect(memoryRewrites(d, RUN)).toBe(0);
+
+		insertRaw(d, B0 + 30_000, withMainBytes(100_000_000));
+		thinMemory(d, NOW, noCarry);
+		expect(memoryRewrites(d, RUN)).toBe(0);
+
+		insertRaw(d, B0 + 60_000, withMainBytes(500_000_000));
+		thinMemory(d, NOW, noCarry);
+		expect(memoryRewrites(d, RUN)).toBe(1);
+		expect(memoryRewrites(db(), RUN)).toBe(0);
 	});
 
 	it("drops a duplicate replay without changing the aggregate", () => {
