@@ -454,6 +454,14 @@ Must pass the ai-14all-ux-design conformance checklist in dark, light, warm and 
      run and timestamp. Past runs therefore show the same numbers.
    - For charts and the `above-typical` / `absolute-ceiling` rules, GPU/helper values use the **last
      measured `footprint` value carried forward**.
+   - **One carry rule** (`services/insights/memory/footprint-carry.ts`) serves live resolution,
+     the series/peak queries and thinning, so raw and thinned history agree. A sample uses its run's
+     latest successful probe **strictly before** it. A probe is stamped with the timestamp of the
+     sample that triggered it and finishes after that sample was evaluated, so that sample stays
+     approximate. Each result records the measured process's `creationTime`, and it carries only
+     to a process with the same pid **and** creation time. A reused pid shows its own working set,
+     labelled approximate, until the next probe. Rows written before `creationTime` was recorded
+     cannot prove identity and are not carried.
    - Until the first `footprint` of a run, GPU/helpers are **excluded from rule totals** and shown as
      approximate in the UI only.
    - `heap-trend` and `unattributed-growth` use main and renderer only (measured every sample), so the
