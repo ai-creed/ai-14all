@@ -269,6 +269,7 @@ The worker evaluates the rules after each inserted sample. Each finding has:
   nor resets, a false timer neither starts nor advances, and an open finding stays open with
   `lastSeen` and `evidence` unchanged. Durations count only evaluated time (the interval ending at an
   unknown sample is not counted). Only a gap resets a paused streak. Main-side keys are unaffected.
+  A pause has no time limit, and paused state survives a worker restart (§11a.6).
 - On each transition (`open`, `resolved`) the worker appends one JSONL line (§8).
 - `evidence` updates while the finding is open but is not re-logged; only `open` and `resolved` lines
   are written.
@@ -503,16 +504,39 @@ Must pass the ai-14all-ux-design conformance checklist in dark, light, warm and 
        would have;
      - raw samples since the last closed trend window, which reopen the in-progress window (always
        ≤ 10 wall-clock minutes, so within raw retention);
-     - raw samples from the last **60 min** of the run, from which the duration streaks
-       (`orphan-terminal`, `count-mismatch`, `above-typical`, `absolute-ceiling`) and each open
-       finding's 30-minute false-condition timer are recomputed, honouring gap resets. No streak or
-       timer needs more than 30 min of history, and a gap resets them anyway, so older raw data is
-       never required.
+     - **durable rule state:** every duration streak (`orphan-terminal`, `count-mismatch`,
+       `above-typical`, `absolute-ceiling`: key, start, sample count, held ms, last evaluated ts) and
+       each open finding's 30-minute false-condition timer (accumulated false ms, last evaluated ts),
+       as a plain-JSON engine snapshot with `asOfTs` (the last sample applied). Paused streaks and
+       timers (§7) are part of it, so a renderer pause of any length survives a restart; replaying a
+       fixed span of raw samples cannot bound such a pause.
+   - **Checkpoints.** The worker keeps at most two snapshots per open run in the `meta` table, under
+     `memory_rule_state:<appRunId>` (no schema change; delete-all removes the database): an **anchor**
+     taken at least 60 min before the newest sample, and a **pivot** after it. After an in-order
+     sample is applied, a pivot at least 60 min old becomes the anchor and the current state becomes
+     the pivot; a new run starts with the empty state as its pivot. So the write is one small upsert
+     about once per hour, in the post-commit apply path. A failed write logs one `monitor` line per run
+     and never breaks capture. The row is deleted when the run ends. The read-only worker never writes.
+   - **Restore.** Rule state is restored from the newest checkpoint that predates every sample it may
+     lack, then every stored sample after the checkpoint is replayed in ts order, honouring gap
+     resets. "May lack" covers a stored sample boot finds in no persisted window (never applied, or in
+     the in-progress window) and a late sample whose rebuild did not finish: before merging a late
+     sample, the worker saves its ts as `rebuildFrom` with the checkpoints, and clears it once the
+     rebuild is saved. Replaying from an older checkpoint is exact, only longer (at most about 2 h of
+     samples).
+   - **Late samples.** A late sample inside the last 60 min rebuilds rule state from the newest
+     checkpoint before it (the anchor at worst), then evaluates the newest sample live, so a late
+     sample that completes a streak opens it once. A late sample older than that span changes rule
+     state only through trend windows: if it changes or creates a closed trend window inside the
+     6-awake-hour horizon, the running worker rebuilds silently from the anchor, so its rule state
+     equals what a restart would compute; otherwise rule state is left alone. Either rebuild saves new
+     checkpoints, so a later restart starts from the rebuilt state.
+   - **Fallback (known limit).** With no usable checkpoint (a database from before this change, every
+     write failed, or a sample after the checkpoint already thinned into an aggregate, which needs the
+     run to have gone 24 h without a checkpoint), the worker replays the last 60 min of raw samples
+     from empty state, as before. A streak or timer paused for longer than that span loses its
+     earlier accumulation once, in that case only.
    - A finding already open is never re-logged as `open`.
-   - A late sample older than that 60 min replay span that changes or creates a closed trend window
-     inside the 6-awake-hour horizon triggers the same silent rebuild in the running worker, so its rule
-     state equals what a restart would compute. A late sample that touches no trend window in the
-     horizon leaves rule state alone.
    - Rule evaluation never reads 30-minute aggregates; they serve only the dashboard.
 7. **Badge click.** It opens the overlay in the main window on the memory tab. If the detached window
    is open, it focuses that window and switches it to the memory tab, which needs a `view` argument on
@@ -538,7 +562,9 @@ Must pass the ai-14all-ux-design conformance checklist in dark, light, warm and 
    - **Exactly-once application (Plan decision 7):** identity-based (sample ts within its run),
      including late samples, because "newest stored ts" cannot tell a late sample from a duplicate.
      Boot reconciliation is bounded by the 24 h raw retention. **Known limit:** a sample whose apply
-     failed can be missed only if the worker stays down for 24 h.
+     failed can be missed only if the worker stays down for 24 h. The plan's 60-min replay for
+     streaks and resolve timers is replaced by durable rule-state checkpoints (§11a.6), because a
+     renderer pause (§7) can hold a streak or timer longer than any fixed replay span.
    - **Detached-window labels from persisted restore state (Plan decision 8):** that window has no live
      workspace state (`snapshot.worktreeSessions[].processSessions`).
    - **Findings in e2e:** the seeded finding (test seam only) is engine-independent. It is persisted,
