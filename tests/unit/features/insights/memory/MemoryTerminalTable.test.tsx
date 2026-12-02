@@ -60,6 +60,7 @@ function point(
 ): InsightsMemoryPoint {
 	return {
 		ts: i * H,
+		awakeMs: i * H,
 		total: 1000 * MB,
 		terminalsEst: 40 * MB,
 		notAttributed: 960 * MB,

@@ -21,6 +21,7 @@ function point(
 ): InsightsMemoryPoint {
 	return {
 		ts,
+		awakeMs: ts,
 		total,
 		terminalsEst,
 		notAttributed,
