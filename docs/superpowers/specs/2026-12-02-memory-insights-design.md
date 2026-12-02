@@ -520,10 +520,12 @@ Must pass the ai-14all-ux-design conformance checklist in dark, light, warm and 
    - **Restore.** Rule state is restored from the newest checkpoint that predates every sample it may
      lack, then every stored sample after the checkpoint is replayed in ts order, honouring gap
      resets. "May lack" covers a stored sample boot finds in no persisted window (never applied, or in
-     the in-progress window) and a late sample whose rebuild did not finish: before merging a late
-     sample, the worker saves its ts as `rebuildFrom` with the checkpoints, and clears it once the
-     rebuild is saved. Replaying from an older checkpoint is exact, only longer (at most about 2 h of
-     samples).
+     the in-progress window) and a late sample whose rebuild did not finish: the worker saves the late
+     sample's ts as `rebuildFrom` with the checkpoints in the same transaction as its window merge,
+     and clears it once the rebuild is saved. If that transaction fails, neither commits and the
+     merge is not applied in memory: one `monitor` line is logged and the next apply rebuilds from
+     the database, where boot finds the sample in no window and applies it once. Replaying from an
+     older checkpoint is exact, only longer (at most about 2 h of samples).
    - **Late samples.** A late sample inside the last 60 min rebuilds rule state from the newest
      checkpoint before it (the anchor at worst), then evaluates the newest sample live, so a late
      sample that completes a streak opens it once. A late sample older than that span changes rule
