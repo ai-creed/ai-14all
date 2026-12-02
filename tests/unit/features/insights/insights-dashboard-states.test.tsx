@@ -498,7 +498,8 @@ describe("InsightsDashboard", () => {
 		// `pnpm test` run, where it timed out and reddened the whole suite. CI
 		// runners are slower and more contended than a dev machine, so the
 		// headroom is deliberate — the number is a "this render is huge" budget,
-		// not an assertion about performance.
+		// not an assertion about performance. Raised again to 180s: GitHub's
+		// macos-15 runners measured 52-54s on a good run and 80s on a busy one.
 		stubApi();
 		const api = (window as unknown as { ai14all: StubApi }).ai14all;
 		const now = Date.now();
@@ -598,7 +599,7 @@ describe("InsightsDashboard", () => {
 			expect(edges.length).toBeLessThanOrEqual(9001);
 		}
 		expect(seriesCalls.some((edges) => edges.length <= 60)).toBe(true);
-	}, 60_000);
+	}, 180_000);
 
 	it("memory segment selects the memory view", async () => {
 		stubApi();
