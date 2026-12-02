@@ -240,6 +240,51 @@ describe("MemoryRunChart", () => {
 		);
 	});
 
+	it("labels the chart measured when every point's series is measured", () => {
+		const measured = points.map((p) => ({
+			...p,
+			series: {
+				...p.series,
+				gpu: { bytes: 50 * MB, label: "measured" as const },
+			},
+		}));
+		const { container } = renderChart({ points: measured });
+		expect(
+			container.querySelector('[data-zone="memory-run"] .idb-cell-h .k')
+				?.textContent,
+		).toBe("app memory · measured");
+	});
+
+	it("labels the chart approximate when any point carries an approximate series", () => {
+		const mixed = points.map((p, i) => ({
+			...p,
+			series: {
+				...p.series,
+				gpu: {
+					bytes: 50 * MB,
+					label: i === 0 ? ("approximate" as const) : ("measured" as const),
+				},
+			},
+		}));
+		const { container } = renderChart({ points: mixed });
+		expect(
+			container.querySelector('[data-zone="memory-run"] .idb-cell-h .k')
+				?.textContent,
+		).toBe("app memory · approximate");
+		const wrap = container.querySelector(".mem-chart-wrap") as HTMLElement;
+		expect(wrap.getAttribute("aria-label")).toMatch(
+			/^App memory \(approximate\) over this run/,
+		);
+		fireEvent.keyDown(wrap, { key: "Home" });
+		expect(container.querySelector(".mem-tip")?.textContent).toContain(
+			"app total · approximate",
+		);
+		fireEvent.keyDown(wrap, { key: "End" });
+		expect(container.querySelector(".mem-tip")?.textContent).toContain(
+			"app total · measured",
+		);
+	});
+
 	it("shows the empty message but keeps the run picker when there are no points", () => {
 		const { container } = renderChart({ points: [], findings: [] });
 		expect(screen.getByText("no memory samples yet")).toBeTruthy();

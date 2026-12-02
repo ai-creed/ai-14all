@@ -15,6 +15,8 @@ import type {
 import type { MemoryRange } from "../hooks/use-memory-view-data.js";
 import {
 	formatBytes,
+	pointQuality,
+	seriesQuality,
 	type MemoryTypicalEntry,
 } from "../logic/memory-view-model.js";
 import { fmt } from "../../widgets/format.js";
@@ -169,7 +171,11 @@ export function MemoryRunChart({
 	return (
 		<div className="idb-cell" data-zone="memory-run">
 			<div className="idb-cell-h">
-				<span className="k">app memory · measured</span>
+				<span className="k">
+					{points.length > 0
+						? `app memory · ${seriesQuality(points)}`
+						: "app memory"}
+				</span>
 				<span className="idb-legend">
 					<span>
 						<span className="sw sw--total" />
@@ -266,7 +272,7 @@ function ChartPlot({
 
 	const last = points[points.length - 1];
 	const label =
-		`App memory over ${RANGE_PHRASE[range]}: now ${formatBytes(last.total)}, ` +
+		`App memory (${seriesQuality(points)}) over ${RANGE_PHRASE[range]}: now ${formatBytes(last.total)}, ` +
 		`peak ${formatBytes(peak)}, terminals est. ${formatBytes(last.terminalsEst)}, ` +
 		`electron baseline ${formatBytes(baselineBytes)}, ` +
 		`${markers.length} ${markers.length === 1 ? "finding" : "findings"} in view`;
@@ -428,7 +434,8 @@ function ChartPlot({
 					>
 						{formatTime(hovered.ts)}
 						<br />
-						<span className="k">app total</span> {formatBytes(hovered.total)}
+						<span className="k">app total · {pointQuality(hovered)}</span>{" "}
+						{formatBytes(hovered.total)}
 						<br />
 						<span className="k">terminals est.</span>{" "}
 						{formatBytes(hovered.terminalsEst)}

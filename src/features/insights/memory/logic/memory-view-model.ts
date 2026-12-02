@@ -15,6 +15,26 @@ export function formatBytes(bytes: number): string {
 		: Math.round(bytes / MB) + " MB";
 }
 
+export type ValueQuality = "measured" | "approximate";
+
+/**
+ * A point's `total` sums every process series, so it is only "measured" when
+ * each of them is; an approximate GPU/helper value (before `footprint` runs)
+ * makes the total approximate too.
+ */
+export function pointQuality(point: InsightsMemoryPoint): ValueQuality {
+	return Object.values(point.series).some((s) => s?.label === "approximate")
+		? "approximate"
+		: "measured";
+}
+
+/** Approximate when any point is. */
+export function seriesQuality(points: InsightsMemoryPoint[]): ValueQuality {
+	return points.some((p) => pointQuality(p) === "approximate")
+		? "approximate"
+		: "measured";
+}
+
 export type MemoryTypicalEntry = {
 	hour: number;
 	p25: number;
