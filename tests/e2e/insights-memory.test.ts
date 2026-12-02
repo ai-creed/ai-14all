@@ -231,9 +231,25 @@ test("memory view renders with samples", async () => {
 	await expect(memoryView().locator(".idb-stats--mem")).toContainText(
 		"terminals · est.",
 	);
-	await expect(memoryView().locator('[data-zone="memory-run"]')).toContainText(
-		"app memory · measured",
-	);
+	// The chart header derives its quality from the stored points. The first
+	// footprint probe only applies to samples after it, so the first sample's
+	// GPU/helper values are approximate and the whole-run chart must say so.
+	const chartQuality = await page.evaluate(async () => {
+		const memory = window.ai14all.insights.memory;
+		const runs = await memory.runs();
+		if (!runs.ok) return null;
+		const series = await memory.series(runs.data[0].appRunId, "run");
+		if (!series.ok) return null;
+		return series.data.points.some((p) =>
+			Object.values(p.series).some((s) => s?.label === "approximate"),
+		)
+			? "approximate"
+			: "measured";
+	});
+	expect(chartQuality).toBe("approximate");
+	await expect(
+		memoryView().locator('[data-zone="memory-run"] .idb-cell-h .k'),
+	).toHaveText(`app memory · ${chartQuality}`);
 });
 
 test("badge lights on a seeded critical finding and clears on acknowledge", async () => {
