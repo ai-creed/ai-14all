@@ -1,7 +1,8 @@
 // Terminals table (spec §9 item 5, prototype `.mem-tt`): one row per
-// terminal seen in the range (released ones as history), then the `not attributed` and `all terminals` rows that
-// `buildTerminalTable` appends. Rows render with `display: contents` wrappers
-// so every cell stays a direct grid item of `.mem-tt-grid`.
+// terminal seen in the range (released ones as history), then the
+// `not attributed` and `all terminals` rows that `buildTerminalTable`
+// appends. Rows render with `display: contents` wrappers so every cell stays
+// a direct grid item of `.mem-tt-grid`.
 import type React from "react";
 import {
 	formatBytes,
@@ -52,7 +53,11 @@ function SideCell({
 	if (held !== null) return <div className="cell r">{mb1(held)}</div>;
 	if (released !== null) {
 		return (
-			<div className="cell r" title={`released · last est. ${mb1(released)}`}>
+			<div
+				className="cell r"
+				title={`released · last est. ${mb1(released)}`}
+				aria-label={`released, last estimate ${mb1(released)}`}
+			>
 				released
 			</div>
 		);
@@ -97,9 +102,9 @@ function TerminalRow({ row }: { row: TerminalTableRow }): React.ReactElement {
 				</div>
 			</div>
 			<div
-				className={`cell r tt-delta${row.deltaRun > DELTA_UP_BYTES ? " up" : ""}`}
+				className={`cell r tt-delta${(row.deltaRun ?? 0) > DELTA_UP_BYTES ? " up" : ""}`}
 			>
-				{signedDelta(row.deltaRun)}
+				{row.deltaRun === null ? "—" : signedDelta(row.deltaRun)}
 			</div>
 		</div>
 	);

@@ -145,10 +145,15 @@ describe("MemoryTerminalTable", () => {
 		const [a, b] = [...container.querySelectorAll(".row-term")];
 		// session · state · rows · renderer · main copy · total · share · Δ
 		expect(rowCells(a).slice(3, 6)).toEqual(["released", "3.6 MB", "3.6 MB"]);
-		expect(a.querySelectorAll(".cell")[3].getAttribute("title")).toBe(
-			"released · last est. 9.6 MB",
+		const released = a.querySelectorAll(".cell")[3];
+		expect(released.getAttribute("title")).toBe("released · last est. 9.6 MB");
+		expect(released.getAttribute("aria-label")).toBe(
+			"released, last estimate 9.6 MB",
 		);
 		expect(rowCells(b).slice(2, 6)).toEqual(["—", "released", "released", "—"]);
+		// Δ run counts held sides only; a row holding nothing has none.
+		expect(rowCells(a)[7]).toBe("+1.0");
+		expect(rowCells(b)[7]).toBe("—");
 		const allTotal = parseFloat(
 			rowCells(container.querySelector(".row-total")!)[5] ?? "",
 		);
