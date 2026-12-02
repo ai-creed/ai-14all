@@ -27,6 +27,7 @@ function term(
 		worktreeId: "wt1",
 		provider: "claude",
 		state: "live",
+		held: true,
 		rows: 1000,
 		estLast: estMB * MB,
 		deltaRun: 1 * MB,

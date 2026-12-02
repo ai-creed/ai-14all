@@ -75,6 +75,8 @@ export interface TerminalTableRow {
 	kind: string;
 	workspace: string;
 	state: InsightsMemoryTerminalRow["state"] | null;
+	/** Some side is still held; false for released history and summary rows. */
+	held: boolean;
 	rows: number;
 	rendererEst: number | null;
 	mainEst: number | null;
@@ -108,6 +110,7 @@ export function buildTerminalTable(
 				kind,
 				workspace: (r.workspaceId && titles.get(r.workspaceId)) || "—",
 				state: r.state,
+				held: false,
 				rows: 0,
 				rendererEst: null,
 				mainEst: null,
@@ -122,6 +125,7 @@ export function buildTerminalTable(
 		if (id.workspace && row.workspace === "—") row.workspace = id.workspace;
 		if (id.label) row.label = id.label;
 		else if (row.label === "shell" && id.kind) row.label = id.kind;
+		if (r.held) row.held = true;
 		if (r.side === "renderer") row.rendererEst = r.estLast;
 		else row.mainEst = r.estLast;
 		row.total += r.estLast;
@@ -132,10 +136,22 @@ export function buildTerminalTable(
 		}
 	}
 	const terminals = [...merged.values()];
-	const sum = (pick: (t: TerminalTableRow) => number | null) =>
-		terminals.reduce((acc, t) => acc + (pick(t) ?? 0), 0);
-	const total = sum((t) => t.total);
-	for (const t of terminals) t.share = total > 0 ? t.total / total : 0;
+	// Current totals and shares count held sides only; released rows stay
+	// listed as history.
+	const held = rows.filter((r) => r.held);
+	const heldBytes = new Map<string, number>();
+	const heldRows = new Map<string, number>();
+	for (const r of held) {
+		heldBytes.set(r.sessionId, (heldBytes.get(r.sessionId) ?? 0) + r.estLast);
+		heldRows.set(r.sessionId, Math.max(heldRows.get(r.sessionId) ?? 0, r.rows));
+	}
+	const sumHeld = (pick: (r: InsightsMemoryTerminalRow) => number) =>
+		held.reduce((acc, r) => acc + pick(r), 0);
+	const total = sumHeld((r) => r.estLast);
+	for (const t of terminals) {
+		const bytes = heldBytes.get(t.key);
+		t.share = bytes === undefined ? null : total > 0 ? bytes / total : 0;
+	}
 	return [
 		...terminals,
 		{
@@ -147,6 +163,7 @@ export function buildTerminalTable(
 			rows: 0,
 			rendererEst: null,
 			mainEst: null,
+			held: false,
 			total: notAttributed,
 			share: null,
 			deltaRun: 0,
@@ -157,12 +174,13 @@ export function buildTerminalTable(
 			kind: "—",
 			workspace: "—",
 			state: null,
-			rows: sum((t) => t.rows),
-			rendererEst: sum((t) => t.rendererEst),
-			mainEst: sum((t) => t.mainEst),
+			held: false,
+			rows: [...heldRows.values()].reduce((acc, n) => acc + n, 0),
+			rendererEst: sumHeld((r) => (r.side === "renderer" ? r.estLast : 0)),
+			mainEst: sumHeld((r) => (r.side === "main" ? r.estLast : 0)),
 			total,
 			share: null,
-			deltaRun: sum((t) => t.deltaRun),
+			deltaRun: sumHeld((r) => r.deltaRun),
 		},
 	];
 }

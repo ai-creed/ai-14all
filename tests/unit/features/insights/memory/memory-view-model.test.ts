@@ -60,6 +60,7 @@ function row(
 		worktreeId: "t1",
 		provider: null,
 		state: "live",
+		held: true,
 		rows: 100,
 		estLast: 10 * MB,
 		deltaRun: 0,
@@ -230,5 +231,77 @@ describe("buildTerminalTable", () => {
 			total: 60 * MB,
 		});
 		expect(table.find((r) => r.key === "b")?.share).toBeCloseTo(50 / 60);
+	});
+
+	it("lists released terminals but totals and shares only held ones", () => {
+		const table = buildTerminalTable(
+			[
+				row({
+					sessionId: "a",
+					side: "renderer",
+					state: "exited",
+					held: false,
+					estLast: 10 * MB,
+					rows: 50,
+					deltaRun: MB,
+				}),
+				row({
+					sessionId: "b",
+					side: "renderer",
+					estLast: 5 * MB,
+					rows: 7,
+					deltaRun: MB,
+				}),
+				row({
+					sessionId: "c",
+					side: "main",
+					state: "exited",
+					estLast: 15 * MB,
+					rows: 9,
+					deltaRun: MB,
+				}),
+			],
+			{},
+			workspaces,
+			0,
+		);
+		const by = (k: string) => table.find((r) => r.key === k);
+		expect(by("a")).toMatchObject({
+			state: "exited",
+			held: false,
+			total: 10 * MB,
+			share: null,
+		});
+		// Exited but still held: counted.
+		expect(by("c")).toMatchObject({ state: "exited", held: true });
+		expect(by("c")?.share).toBeCloseTo(15 / 20);
+		expect(by("b")?.share).toBeCloseTo(5 / 20);
+		expect(by("all-terminals")).toMatchObject({
+			rows: 16,
+			rendererEst: 5 * MB,
+			mainEst: 15 * MB,
+			total: 20 * MB,
+			deltaRun: 2 * MB,
+		});
+		expect(table.filter((r) => r.held).map((r) => r.key)).toEqual(["b", "c"]);
+	});
+
+	it("totals only the held side of a partly released session", () => {
+		const table = buildTerminalTable(
+			[
+				row({ side: "renderer", held: false, estLast: 10 * MB, rows: 50 }),
+				row({ side: "main", estLast: 4 * MB, rows: 20 }),
+			],
+			{},
+			workspaces,
+			0,
+		);
+		expect(table[0]).toMatchObject({ held: true, total: 14 * MB, share: 1 });
+		expect(table[table.length - 1]).toMatchObject({
+			rows: 20,
+			rendererEst: 0,
+			mainEst: 4 * MB,
+			total: 4 * MB,
+		});
 	});
 });
