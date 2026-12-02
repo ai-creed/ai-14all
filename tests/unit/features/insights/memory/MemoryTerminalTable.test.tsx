@@ -128,6 +128,37 @@ describe("MemoryTerminalTable", () => {
 		expect(cells).toContain("9.5 MB");
 	});
 
+	it("marks a released side as history and keeps it out of the row total", () => {
+		const { container } = render(
+			<MemoryTerminalTable
+				rows={table([
+					term("a", "renderer", 9.6, { held: false, state: "exited" }),
+					term("a", "main", 3.6),
+					term("b", "renderer", 2, { held: false, state: "exited" }),
+				])}
+				hasSamples
+				totalLabel="measured"
+			/>,
+		);
+		const rowCells = (row: Element) =>
+			[...row.querySelectorAll(".cell")].map((c) => c.textContent);
+		const [a, b] = [...container.querySelectorAll(".row-term")];
+		// session · state · rows · renderer · main copy · total · share · Δ
+		expect(rowCells(a).slice(3, 6)).toEqual(["released", "3.6 MB", "3.6 MB"]);
+		expect(a.querySelectorAll(".cell")[3].getAttribute("title")).toBe(
+			"released · last est. 9.6 MB",
+		);
+		expect(rowCells(b).slice(2, 6)).toEqual(["—", "released", "released", "—"]);
+		const allTotal = parseFloat(
+			rowCells(container.querySelector(".row-total")!)[5] ?? "",
+		);
+		expect(allTotal).toBe(3.6);
+		for (const row of container.querySelectorAll(".row-term")) {
+			const total = parseFloat(rowCells(row)[5] ?? "");
+			if (!Number.isNaN(total)) expect(total).toBeLessThanOrEqual(allTotal);
+		}
+	});
+
 	it("renders the not attributed row and the footnote", () => {
 		const { container } = render(
 			<MemoryTerminalTable

@@ -1,5 +1,5 @@
-// Terminals table (spec §9 item 5, prototype `.mem-tt`): one row per held
-// terminal, then the `not attributed` and `all terminals` rows that
+// Terminals table (spec §9 item 5, prototype `.mem-tt`): one row per
+// terminal seen in the range (released ones as history), then the `not attributed` and `all terminals` rows that
 // `buildTerminalTable` appends. Rows render with `display: contents` wrappers
 // so every cell stays a direct grid item of `.mem-tt-grid`.
 import type React from "react";
@@ -35,6 +35,31 @@ function signedDelta(bytes: number): string {
 	return (bytes < 0 ? "−" : "+") + mb;
 }
 
+/**
+ * A held side shows its estimate; a side released this run shows `released`,
+ * its last estimate kept in the tooltip as history (not in the row total).
+ */
+function SideCell({
+	held,
+	released,
+	absent,
+}: {
+	held: number | null;
+	released: number | null;
+	/** Copy when the side was never seen. */
+	absent: string;
+}): React.ReactElement {
+	if (held !== null) return <div className="cell r">{mb1(held)}</div>;
+	if (released !== null) {
+		return (
+			<div className="cell r" title={`released · last est. ${mb1(released)}`}>
+				released
+			</div>
+		);
+	}
+	return <div className="cell r">{absent}</div>;
+}
+
 function TerminalRow({ row }: { row: TerminalTableRow }): React.ReactElement {
 	const swatch = SWATCH_KINDS.has(row.kind) ? row.kind : "shell";
 	const width = (row.share ?? 0) * 100;
@@ -47,18 +72,25 @@ function TerminalRow({ row }: { row: TerminalTableRow }): React.ReactElement {
 			<div className="cell">
 				<StateCell state={row.state} />
 			</div>
-			<div className="cell r">{row.rows.toLocaleString("en-US")}</div>
 			<div className="cell r">
-				{row.rendererEst === null ? "—" : mb1(row.rendererEst)}
+				{row.held ? row.rows.toLocaleString("en-US") : "—"}
 			</div>
-			<div className="cell r">
-				{row.mainEst === null
-					? row.rendererEst === null
+			<SideCell
+				held={row.rendererEst}
+				released={row.releasedEst.renderer}
+				absent="—"
+			/>
+			{/* A renderer xterm without a main-process copy: the copy was released. */}
+			<SideCell
+				held={row.mainEst}
+				released={row.releasedEst.main}
+				absent={
+					row.rendererEst === null && row.releasedEst.renderer === null
 						? "—"
 						: "released"
-					: mb1(row.mainEst)}
-			</div>
-			<div className="cell r">{mb1(row.total)}</div>
+				}
+			/>
+			<div className="cell r">{row.held ? mb1(row.total) : "—"}</div>
 			<div className="cell">
 				<div className="tt-bar">
 					<div className="p" style={{ width: `${width}%` }} />
