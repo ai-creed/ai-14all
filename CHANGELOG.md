@@ -4,6 +4,31 @@ All notable changes to ai-14all are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.0] – 2026-12-02
+
+This release lets you see what ai-14all's own memory is doing: a memory view in insights records the app's footprint from launch to now, breaks it down by process and by terminal, and flags leaks and abnormal growth with a quiet badge and a log agents can read. Code navigation gains Find References and method-aware definitions, terminal scrollback now survives every remount, and the selected terminal is marked by its header instead of a coloured border.
+
+### Added
+
+- **Memory in insights.** A new memory tab charts ai-14all's own memory over each run, from launch to now — main process, renderer, GPU and helpers — against your typical range at the same uptime, with earlier runs a click away. A terminals table estimates what the app holds for each session (in the renderer and in the main-process copy) next to a "not attributed" remainder, so nothing is double-counted. CLI processes running inside terminals (claude, codex, shells) are separate processes and are not counted. Sampling is part of insights capture: it follows the same consent setting, stores only provider names and ids — never terminal titles, commands or paths — and is deleted with the rest of insights data.
+- **Leak and abnormal-usage findings.** Insights checks every sample against a small rule set — orphaned terminals, terminal count mismatches, a steady JS heap climb, unexplained growth, usage well above your typical range, and an absolute ceiling — and records each finding with its evidence. Findings survive restarts without being logged twice, and can be acknowledged.
+- **A quiet memory badge.** When a warning or critical finding is open, a small dot appears on the Insights chip; hovering it gives a one-line summary and clicking it opens the memory tab. No toast, no sound.
+- **A memory warning log for agents.** Every finding is written as one JSON line to `logs/memory-warnings.jsonl`, and each finding in the dashboard carries a reference to its line, so an agent can investigate later from the evidence alone.
+- **Find References.** Call sites of a symbol can be found from the code viewer and shown in a peek, answered from the local ai-cortex index.
+
+### Changed
+
+- **The selected terminal is marked by its header.** Instead of a coloured border, which read as noise beside its neighbours, the selected pane's header carries a soft band that sweeps left to right while you type and rests as a faint wash when focus is elsewhere. Pane borders stay neutral. With reduced motion on, the band does not move.
+- **Go to definition understands methods.** Definition lookups use the receiver at the call site to rank the right method first, and methods are now reachable at all where they were missed before.
+- **Code navigation follows the index live.** The viewer refreshes when the ai-cortex store changes on disk, and re-ingests after a dirty reindex instead of keeping stale results. Diagnostics are available behind `AI14ALL_DEBUG`.
+
+### Fixed
+
+- **Terminal scrollback survives remounts.** Switching workspaces or panes rebuilt each terminal from a 256 KiB replay buffer, which could drop the one-time modes a full-screen program such as Codex sets at startup — leaving its pane unable to scroll. Each session now keeps its terminal alive across remounts, so history, scroll position and modes come back exactly as they were. Terminals are released when their session, workspace or worktree is removed.
+- **No more repeat phone pings while clicking through worktrees.** Selecting a worktree cleared its attention, and the next identical state read as new and woke the phone again. The same state now re-arms only after 10 minutes; a different state still fires immediately.
+- **Stale red states leave the workspace report.** A waiting or failed state that the sidebar had already cleared, or that had gone quiet, stayed red in the report other tools read. The report now retires it by the same rule as the sidebar.
+- **Fewer false terminal attention alerts.** The classifier now looks for explicit prompt and failure signatures only.
+
 ## [1.9.1] – 2026-07-31
 
 A patch release for an insights dashboard that could get stuck showing a store-read error in a long-running app, and for a review-pane chip that sat on top of the filename beside it. Most of this release's commits are internal: a fixture-driven pipeline for recording the hero video, which ships no app code.
