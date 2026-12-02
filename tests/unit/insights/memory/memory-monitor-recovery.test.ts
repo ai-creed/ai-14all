@@ -255,61 +255,60 @@ describe("createMemoryMonitor — long suspension, thinning, worker restart", ()
 	});
 });
 
+/** Sample `i` of a main-heap ramp: +4 MB/h from a 300 MB offset, less `lowMB`. */
+function rampObs(i: number, lowMB = 0): ObservationInput {
+	const base = sampleFixture();
+	const h = (i * S) / HOUR;
+	return {
+		eventId: `mem_${RUN}_${T0 + i * S}`,
+		kind: "app.memory",
+		source: "app",
+		origin: "app-managed",
+		tsPrecision: "exact",
+		eventTs: T0 + i * S,
+		parserVersion: 1,
+		schemaVersion: 1,
+		ingestedAt: 0,
+		subjectId: null,
+		appRunId: RUN,
+		payload: sampleFixture({
+			main: {
+				...base.main,
+				heapUsed: Math.round(base.main.heapUsed + MB * (300 + 4 * h - lowMB)),
+			},
+		}),
+	};
+}
+
+const heapLines = (w: Worker) =>
+	lines(w).filter((l) => l.rule === "heap-trend" && l.process === "main");
+
 describe("createMemoryMonitor — restart during a trend's true→false interval", () => {
-	const RAMP_RUN = RUN;
 	const LOW_FROM = 700; // 5h50: the window [5h50, 6h) is low
 	const BREAK = 720; // 6h: that window closes and first breaks the fit
 	const LAST = 840; // 7h
-
-	/** Main heap minima +4 MB/h, from a 300 MB offset, then 200 MB lower from 5h50 on. */
-	function rampObs(i: number): ObservationInput {
-		const base = sampleFixture();
-		const h = (i * S) / HOUR;
-		const low = i >= LOW_FROM ? 200 * MB : 0;
-		return {
-			eventId: `mem_${RAMP_RUN}_${T0 + i * S}`,
-			kind: "app.memory",
-			source: "app",
-			origin: "app-managed",
-			tsPrecision: "exact",
-			eventTs: T0 + i * S,
-			parserVersion: 1,
-			schemaVersion: 1,
-			ingestedAt: 0,
-			subjectId: null,
-			appRunId: RAMP_RUN,
-			payload: sampleFixture({
-				main: {
-					...base.main,
-					heapUsed: Math.round(base.main.heapUsed + MB * (300 + 4 * h) - low),
-				},
-			}),
-		};
-	}
-
-	const heapLines = (w: Worker) =>
-		lines(w).filter((l) => l.rule === "heap-trend" && l.process === "main");
+	const low = (i: number) => (i >= LOW_FROM ? 200 : 0);
 
 	it("keeps the 30-min false duration across a reboot at the break", async () => {
 		const a = startWorker();
 		const b0 = startWorker();
 		for (let i = 0; i <= BREAK; i += 1) {
-			deliver(a, rampObs(i));
-			deliver(b0, rampObs(i));
+			deliver(a, rampObs(i, low(i)));
+			deliver(b0, rampObs(i, low(i)));
 		}
 		await flush();
 		expect(heapLines(a).map((l) => l.event)).toEqual(["open"]);
 
 		const b = startWorker(b0);
-		deliver(a, rampObs(BREAK + 1));
-		deliver(b, rampObs(BREAK + 1));
+		deliver(a, rampObs(BREAK + 1, low(BREAK + 1)));
+		deliver(b, rampObs(BREAK + 1, low(BREAK + 1)));
 		await flush();
 		expect(heapLines(b).map((l) => l.event)).toEqual(["open"]);
 		expect(heapLines(a).map((l) => l.event)).toEqual(["open"]);
 
 		for (let i = BREAK + 2; i <= LAST; i += 1) {
-			deliver(a, rampObs(i));
-			deliver(b, rampObs(i));
+			deliver(a, rampObs(i, low(i)));
+			deliver(b, rampObs(i, low(i)));
 		}
 		await flush();
 		const resolved = heapLines(a).filter((l) => l.event === "resolved");
@@ -319,5 +318,39 @@ describe("createMemoryMonitor — restart during a trend's true→false interval
 		);
 		expect(heapLines(b)).toEqual(heapLines(a));
 		expect(lines(b)).toEqual(lines(a));
+	});
+});
+
+describe("createMemoryMonitor — late sample older than the replay span", () => {
+	const LATE = 125; // ~1h02, in a closed window ~3h before the newest sample
+	const NEWEST = 480; // 4h
+	const LAST = 600; // 5h
+
+	it("rebuilds rule state when it changes a trend window, as a reboot would", async () => {
+		const a = startWorker();
+		const b0 = startWorker();
+		for (let i = 0; i <= NEWEST; i += 1) {
+			if (i === LATE) continue;
+			deliver(a, rampObs(i));
+			deliver(b0, rampObs(i));
+		}
+		await flush();
+		expect(heapLines(a).map((l) => l.event)).toEqual(["open"]);
+
+		// 300 MB below the ramp: that window's minimum breaks the fit.
+		deliver(a, rampObs(LATE, 300));
+		deliver(b0, rampObs(LATE, 300));
+		await flush();
+		const b = startWorker(b0);
+
+		for (let i = NEWEST + 1; i <= LAST; i += 1) {
+			deliver(a, rampObs(i));
+			deliver(b, rampObs(i));
+		}
+		await flush();
+		expect(heapLines(a).map((l) => l.event)).toEqual(["open", "resolved"]);
+		expect(heapLines(b)).toEqual(heapLines(a));
+		expect(lines(b)).toEqual(lines(a));
+		expect(listFindings(b.db, RUN)).toEqual(listFindings(a.db, RUN));
 	});
 });

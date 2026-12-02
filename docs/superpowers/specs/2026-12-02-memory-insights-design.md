@@ -509,6 +509,10 @@ Must pass the ai-14all-ux-design conformance checklist in dark, light, warm and 
        timer needs more than 30 min of history, and a gap resets them anyway, so older raw data is
        never required.
    - A finding already open is never re-logged as `open`.
+   - A late sample older than that 60 min replay span that changes or creates a closed trend window
+     inside the 6-awake-hour horizon triggers the same silent rebuild in the running worker, so its rule
+     state equals what a restart would compute. A late sample that touches no trend window in the
+     horizon leaves rule state alone.
    - Rule evaluation never reads 30-minute aggregates; they serve only the dashboard.
 7. **Badge click.** It opens the overlay in the main window on the memory tab. If the detached window
    is open, it focuses that window and switches it to the memory tab, which needs a `view` argument on

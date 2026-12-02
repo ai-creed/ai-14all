@@ -294,21 +294,25 @@ export function createMemoryMonitor(deps: {
 		run.windows.push(w);
 	}
 
-	function mergeLate(run: RunState, input: WindowInput): void {
+	/** Merges a late sample; returns the closed window it changed or created. */
+	function mergeLate(
+		run: RunState,
+		input: WindowInput,
+	): AppMemoryWindow | null {
 		run.applied.add(input.ts);
 		if (run.acc.mergeLate(input) === "in-progress") {
 			run.pending.push(input);
-			return;
+			return null;
 		}
 		const i = run.windows.findIndex(
 			(w) => w.tsStart <= input.ts && input.ts <= w.tsEnd,
 		);
 		if (i !== -1) {
 			const merged = mergeLateSample(run.windows[i]!, input);
-			if (!merged) return;
+			if (!merged) return null;
 			persistWindow(run.id, merged);
 			run.windows[i] = merged;
-			return;
+			return merged;
 		}
 		// Own partial window; the in-progress window moves to the next index.
 		const index = run.acc.nextIndex();
@@ -317,6 +321,7 @@ export function createMemoryMonitor(deps: {
 		run.windows.push(own);
 		run.acc = createWindowAccumulator(run.id, index + 1);
 		run.acc.reopen(run.pending);
+		return own;
 	}
 
 	function logTransition(
@@ -563,8 +568,19 @@ export function createMemoryMonitor(deps: {
 	}
 
 	function applyLate(run: RunState, s: RawSample): void {
-		mergeLate(run, inputs(run, s, false, run.tracker.awakeAt(s.ts)).window);
+		const changed = mergeLate(
+			run,
+			inputs(run, s, false, run.tracker.awakeAt(s.ts)).window,
+		);
 		if (s.ts >= run.newestTs - RESTORE_MS) restoreEngine(run, null, true);
+		// Older than the replay: only a trend window it changed can move rule
+		// state, so rebuild silently to match what a reboot would compute.
+		else if (changed && inTrendHorizon(run, changed)) restoreEngine(run);
+	}
+
+	function inTrendHorizon(run: RunState, w: AppMemoryWindow): boolean {
+		const newestAwake = run.tracker.awakeAt(run.newestTs);
+		return w.awakeEnd > newestAwake - MEMORY_RULES.trendHorizonAwakeMs;
 	}
 
 	function maybeProbe(run: RunState, s: RawSample): void {
