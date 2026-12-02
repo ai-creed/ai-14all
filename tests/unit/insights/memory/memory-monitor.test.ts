@@ -12,6 +12,7 @@ import type {
 	AppMemoryAgg,
 	AppMemoryWindow,
 } from "../../../../services/insights/memory/memory-payloads.js";
+import { memorySeries } from "../../../../services/insights/memory/memory-queries.js";
 import type { MemoryStatus } from "../../../../services/insights/memory/rule-engine.js";
 import { thinMemory } from "../../../../services/insights/memory/thinning.js";
 import {
@@ -474,6 +475,42 @@ describe("createMemoryMonitor — footprint", () => {
 		const means = windows(h.db, "A").map((w) => w.ruleTotalMean);
 		expect(means[1] - means[0]).toBe(1_000_000_000);
 		expect(means[2]).toBe(means[0]);
+	});
+
+	it("shows the same value and label for a probed sample before and after thinning", async () => {
+		const sample = sampleFixture({
+			processes: [
+				...cleanSample().processes,
+				{
+					pid: 300,
+					type: "GPU",
+					serviceName: null,
+					creationTime: 3_000,
+					workingSetBytes: 50_000_000,
+				},
+			],
+		});
+		const h = harness({
+			footprint: () => ({
+				ok: true,
+				results: [{ pid: 300, footprintBytes: 20_000_000 }],
+			}),
+		});
+		feed(h, "A", T0, sample);
+		await flush();
+		const view = (now: number) => {
+			const [p] = memorySeries(h.db, "A", "run", now).points;
+			return { total: p.total, gpu: p.series.gpu };
+		};
+		const raw = view(T0);
+		h.clock.now = T0 + 2 * DAY;
+		h.monitor.hourly();
+
+		expect(raw).toEqual({
+			total: 500_000_000,
+			gpu: { bytes: 50_000_000, label: "approximate" },
+		});
+		expect(view(h.clock.now)).toEqual(raw);
 	});
 
 	it("thins a reused pid with its own working set, not the old footprint", async () => {

@@ -152,7 +152,14 @@ describe("memorySeries", () => {
 		sample(RUN, NOW - 90_000, { processes });
 		insert("app.memory.footprint", RUN, NOW - 70_000, {
 			v: 1,
-			results: [{ pid: 300, type: "GPU", footprintBytes: 40_000_000 }],
+			results: [
+				{
+					pid: 300,
+					type: "GPU",
+					footprintBytes: 40_000_000,
+					creationTime: 3_000,
+				},
+			],
 			failed: false,
 		});
 		insert("app.memory.footprint", RUN, NOW - 65_000, {
@@ -168,6 +175,79 @@ describe("memorySeries", () => {
 			{ bytes: 40_000_000, label: "measured" },
 		]);
 		expect(points[1].total).toBe(490_000_000);
+	});
+
+	it("labels a reused pid approximate instead of crediting the old footprint", () => {
+		sample(RUN, NOW - 90_000, {
+			processes: [...sampleFixture().processes, GPU],
+		});
+		insert("app.memory.footprint", RUN, NOW - 90_000, {
+			v: 1,
+			results: [
+				{ pid: 300, type: "GPU", footprintBytes: GB, creationTime: 3_000 },
+			],
+			failed: false,
+		});
+		sample(RUN, NOW - 60_000, {
+			processes: [
+				...sampleFixture().processes,
+				{ ...GPU, creationTime: 9_999 },
+			],
+		});
+
+		const { points } = memorySeries(db, RUN, "run", NOW);
+		expect(points.map((p) => [p.total, p.series.gpu])).toEqual([
+			[500_000_000, { bytes: 50_000_000, label: "approximate" }],
+			[500_000_000, { bytes: 50_000_000, label: "approximate" }],
+		]);
+	});
+
+	it("uses only the latest successful probe for a sample", () => {
+		const helper = { ...GPU, pid: 400, type: "Utility", creationTime: 4_000 };
+		const processes = [...sampleFixture().processes, GPU, helper];
+		sample(RUN, NOW - 120_000, { processes });
+		insert("app.memory.footprint", RUN, NOW - 120_000, {
+			v: 1,
+			results: [
+				{
+					pid: 300,
+					type: "GPU",
+					footprintBytes: 40_000_000,
+					creationTime: 3_000,
+				},
+				{
+					pid: 400,
+					type: "Utility",
+					footprintBytes: 10_000_000,
+					creationTime: 4_000,
+				},
+			],
+			failed: false,
+		});
+		sample(RUN, NOW - 90_000, { processes });
+		insert("app.memory.footprint", RUN, NOW - 90_000, {
+			v: 1,
+			results: [
+				{
+					pid: 300,
+					type: "GPU",
+					footprintBytes: 30_000_000,
+					creationTime: 3_000,
+				},
+			],
+			failed: false,
+		});
+		sample(RUN, NOW - 60_000, { processes });
+
+		const { points } = memorySeries(db, RUN, "run", NOW);
+		expect(points[2].series.gpu).toEqual({
+			bytes: 30_000_000,
+			label: "measured",
+		});
+		expect(points[2].series.helpers).toEqual({
+			bytes: 50_000_000,
+			label: "approximate",
+		});
 	});
 
 	it("computes deltaRun across an aggregated and a raw bucket", () => {
@@ -422,10 +502,51 @@ describe("memoryRuns summary cache", () => {
 		sample(RUN, NOW - 90_000, { processes });
 		insert("app.memory.footprint", RUN, NOW - 90_000, {
 			v: 1,
-			results: [{ pid: 300, type: "GPU", footprintBytes: 90_000_000 }],
+			results: [
+				{
+					pid: 300,
+					type: "GPU",
+					footprintBytes: 90_000_000,
+					creationTime: 3_000,
+				},
+			],
 			failed: false,
 		});
+		sample(RUN, NOW - 60_000, { processes });
 		expect(memoryRuns(db, NOW)[0]?.peakTotal).toBe(540_000_000);
+	});
+
+	it("keeps a probe out of the peak of the sample at its own timestamp", () => {
+		const processes = [...sampleFixture().processes, GPU];
+		sample(RUN, NOW - 90_000, { processes });
+		insert("app.memory.footprint", RUN, NOW - 90_000, {
+			v: 1,
+			results: [
+				{ pid: 300, type: "GPU", footprintBytes: 2 * GB, creationTime: 3_000 },
+			],
+			failed: false,
+		});
+		expect(memoryRuns(db, NOW)[0]?.peakTotal).toBe(500_000_000);
+	});
+
+	it("keeps an old footprint out of the peak of a reused pid", () => {
+		sample(RUN, NOW - 90_000, {
+			processes: [...sampleFixture().processes, GPU],
+		});
+		insert("app.memory.footprint", RUN, NOW - 90_000, {
+			v: 1,
+			results: [
+				{ pid: 300, type: "GPU", footprintBytes: 2 * GB, creationTime: 3_000 },
+			],
+			failed: false,
+		});
+		sample(RUN, NOW - 60_000, {
+			processes: [
+				...sampleFixture().processes,
+				{ ...GPU, creationTime: 9_999 },
+			],
+		});
+		expect(memoryRuns(db, NOW)[0]?.peakTotal).toBe(500_000_000);
 	});
 
 	it("never serves one database's summary for another's run", () => {

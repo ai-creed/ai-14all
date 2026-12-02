@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { listFindings } from "./findings-store.js";
+import { footprintCarry, type FootprintProbe } from "./footprint-carry.js";
 import {
 	MEMORY_KINDS,
 	SERIES_KEYS,
@@ -13,11 +14,7 @@ import {
 import type { Finding } from "./rule-engine.js";
 import { createRunTracker, runEndsFor, type RunEvent } from "./run-tracker.js";
 import { seriesValue, terminalObservations } from "./thinning.js";
-import {
-	resolveSampleTotals,
-	type FootprintCarry,
-	type SampleTotals,
-} from "./totals.js";
+import { resolveSampleTotals, type SampleTotals } from "./totals.js";
 import { eligibleBaselineRuns, typicalAt, type RunWindows } from "./typical.js";
 
 /** Approximate memory of an empty Electron app, drawn as a reference line. */
@@ -119,16 +116,17 @@ function readRows(db: Database.Database, runId: string | null) {
 		.all(...params) as ObservationRow[];
 }
 
-// A footprint stored at the same ts as a sample applies to that sample.
+// A footprint applies only to samples after it (`probeApplies`), so at an
+// equal ts the sample is scanned first.
 function rowOrder(a: ObservationRow, b: ObservationRow): number {
 	if (a.event_ts !== b.event_ts) return a.event_ts - b.event_ts;
-	const fa = a.kind === "app.memory.footprint" ? 0 : 1;
-	const fb = b.kind === "app.memory.footprint" ? 0 : 1;
+	const fa = a.kind === "app.memory.footprint" ? 1 : 0;
+	const fb = b.kind === "app.memory.footprint" ? 1 : 0;
 	return fa - fb;
 }
 
 function scanRun(appRunId: string, rows: ObservationRow[]): RunScan {
-	const carry: FootprintCarry = new Map();
+	let probe: FootprintProbe | null = null;
 	const events: RunEvent[] = [];
 	const entries: Entry[] = [];
 	const windows: AppMemoryWindow[] = [];
@@ -139,13 +137,13 @@ function scanRun(appRunId: string, rows: ObservationRow[]): RunScan {
 		const payload: unknown = JSON.parse(row.payload);
 		if (row.kind === "app.memory.footprint") {
 			const fp = payload as AppMemoryFootprint;
-			if (fp.failed) continue;
-			for (const r of fp.results) {
-				carry.set(r.pid, { bytes: r.footprintBytes, measuredAt: ts });
-			}
+			if (!fp.failed) probe = { ts, results: fp.results };
 		} else if (row.kind === "app.memory") {
 			const sample = payload as AppMemory;
-			const totals = resolveSampleTotals(sample, carry);
+			const totals = resolveSampleTotals(
+				sample,
+				footprintCarry(probe, ts, sample.processes),
+			);
 			entries.push({ kind: "raw", ts, sample, totals });
 			events.push({ kind: "sample", ts });
 		} else if (row.kind === "app.memory.agg") {
@@ -290,25 +288,24 @@ function runPeak(db: Database.Database, runId: string, raw: number): number {
 			`SELECT kind, event_ts, payload FROM observations
 			WHERE app_run_id = ? AND (kind = 'app.memory'
 				OR (kind = 'app.memory.footprint' AND json_extract(payload, '$.failed') = 0
-					AND event_ts <= (SELECT MAX(event_ts) FROM observations
+					AND event_ts < (SELECT MAX(event_ts) FROM observations
 						WHERE kind = 'app.memory' AND app_run_id = ?)))
-			ORDER BY event_ts, kind = 'app.memory'`,
+			ORDER BY event_ts, kind = 'app.memory' DESC`,
 		)
 		.all(runId, runId) as Array<{
 		kind: string;
 		event_ts: number;
 		payload: string;
 	}>;
-	const carry: FootprintCarry = new Map();
+	let probe: FootprintProbe | null = null;
 	for (const row of rows) {
 		if (row.kind === "app.memory.footprint") {
 			const fp = JSON.parse(row.payload) as AppMemoryFootprint;
-			for (const r of fp.results) {
-				carry.set(r.pid, { bytes: r.footprintBytes, measuredAt: row.event_ts });
-			}
+			probe = { ts: row.event_ts, results: fp.results };
 			continue;
 		}
 		const sample = JSON.parse(row.payload) as AppMemory;
+		const carry = footprintCarry(probe, row.event_ts, sample.processes);
 		peak = Math.max(peak, resolveSampleTotals(sample, carry).total);
 	}
 	return peak;
