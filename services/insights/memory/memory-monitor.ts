@@ -20,6 +20,7 @@ import {
 	type ProcessMetric,
 } from "./memory-payloads.js";
 import { memoryTypical } from "./memory-queries.js";
+import { noteMemoryRewrite } from "./memory-revision.js";
 import { MEMORY_RULES } from "./memory-rules.js";
 import { MemoryWarningLog } from "./memory-warning-log.js";
 import {
@@ -270,6 +271,7 @@ export function createMemoryMonitor(deps: {
 				w.tsStart,
 				eventId,
 			);
+			noteMemoryRewrite(db, runId);
 		}
 	}
 

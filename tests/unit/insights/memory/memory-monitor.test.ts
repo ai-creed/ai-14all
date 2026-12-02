@@ -13,6 +13,7 @@ import type {
 	AppMemoryWindow,
 } from "../../../../services/insights/memory/memory-payloads.js";
 import { memorySeries } from "../../../../services/insights/memory/memory-queries.js";
+import { memoryRewrites } from "../../../../services/insights/memory/memory-revision.js";
 import type { MemoryStatus } from "../../../../services/insights/memory/rule-engine.js";
 import { thinMemory } from "../../../../services/insights/memory/thinning.js";
 import {
@@ -246,6 +247,17 @@ describe("createMemoryMonitor — exactly-once application", () => {
 		expect(new Set(all).size).toBe(all.length);
 		expect(lines().filter((l) => l.event === "open")).toHaveLength(1);
 		rmSync(controlLogs, { recursive: true, force: true });
+	});
+
+	it("records a rewrite only when a late sample changes a stored window", () => {
+		const h = harness();
+		for (let i = 0; i < 25; i += 1) feed(h, "A", T0 + i * S, cleanSample());
+		expect(windows(h.db, "A")).toHaveLength(1);
+		expect(memoryRewrites(h.db, "A")).toBe(0);
+
+		feed(h, "A", T0 + 15_000, cleanSample());
+		expect(windows(h.db, "A")[0].sampleTs).toContain(T0 + 15_000);
+		expect(memoryRewrites(h.db, "A")).toBe(1);
 	});
 
 	it("opens when a late sample completes the orphan streak", () => {
