@@ -189,7 +189,13 @@ export const AppMemoryFootprintPayload = z
 		v: z.literal(1),
 		results: z.array(
 			z
-				.object({ pid: int(), type: z.string(), footprintBytes: int() })
+				.object({
+					pid: int(),
+					type: z.string(),
+					footprintBytes: int(),
+					/** The measured process's creation time; absent on older rows. */
+					creationTime: int().optional(),
+				})
 				.strict(),
 		),
 		failed: z.boolean(),
