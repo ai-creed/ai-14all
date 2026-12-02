@@ -116,6 +116,24 @@ function asOf(c: EngineStateSnapshot): number {
 	return c.asOfTs ?? Number.NEGATIVE_INFINITY;
 }
 
+function isObject(x: unknown): x is Record<string, unknown> {
+	return typeof x === "object" && x !== null;
+}
+
+function isKeyedList(x: unknown): boolean {
+	return Array.isArray(x) && x.every((e) => isObject(e) && isObject(e.key));
+}
+
+function isCheckpoint(c: unknown): c is EngineStateSnapshot {
+	return (
+		isObject(c) &&
+		(c.asOfTs === null || typeof c.asOfTs === "number") &&
+		isKeyedList(c.streaks) &&
+		isKeyedList(c.falseTimers) &&
+		isObject(c.context)
+	);
+}
+
 function ruleStateKey(runId: string): string {
 	return `memory_rule_state:${runId}`;
 }
@@ -419,26 +437,44 @@ export function createMemoryMonitor(deps: {
 
 	// ---- durable rule state ----------------------------------------------
 
+	/** Empty for a missing row; also `unreadable` when a stored row is unusable. */
 	function readRuleState(runId: string): {
 		checkpoints: EngineStateSnapshot[];
 		rebuildFrom: number;
+		unreadable: boolean;
 	} {
-		const none = { checkpoints: [], rebuildFrom: Number.POSITIVE_INFINITY };
+		const none = (unreadable: boolean) => ({
+			checkpoints: [],
+			rebuildFrom: Number.POSITIVE_INFINITY,
+			unreadable,
+		});
+		let raw: string | null;
+		let parsed: unknown;
 		try {
-			const raw = getMeta(db, ruleStateKey(runId));
-			if (raw === null) return none;
-			const parsed = JSON.parse(raw) as {
-				checkpoints?: EngineStateSnapshot[];
-				rebuildFrom?: number | null;
-			};
-			if (!Array.isArray(parsed.checkpoints)) return none;
-			return {
-				checkpoints: parsed.checkpoints,
-				rebuildFrom: parsed.rebuildFrom ?? Number.POSITIVE_INFINITY,
-			};
+			raw = getMeta(db, ruleStateKey(runId));
+			if (raw === null) return none(false);
+			parsed = JSON.parse(raw);
 		} catch {
-			return none;
+			return none(true);
 		}
+		const state = parsed as {
+			v?: unknown;
+			checkpoints?: unknown;
+			rebuildFrom?: unknown;
+		} | null;
+		if (
+			state?.v !== 1 ||
+			!Array.isArray(state.checkpoints) ||
+			!state.checkpoints.every(isCheckpoint) ||
+			!(state.rebuildFrom == null || typeof state.rebuildFrom === "number")
+		) {
+			return none(true);
+		}
+		return {
+			checkpoints: state.checkpoints,
+			rebuildFrom: state.rebuildFrom ?? Number.POSITIVE_INFINITY,
+			unreadable: false,
+		};
 	}
 
 	function ruleStateWriteFailed(runId: string, e: unknown): void {
@@ -474,6 +510,17 @@ export function createMemoryMonitor(deps: {
 			db.prepare("DELETE FROM meta WHERE key = ?").run(ruleStateKey(runId));
 		} catch (e) {
 			ruleStateWriteFailed(runId, e);
+		}
+	}
+
+	/** Drops every run's rule state except the open run's (one statement at boot). */
+	function dropEndedCheckpoints(openRunId: string | null): void {
+		try {
+			db.prepare(
+				"DELETE FROM meta WHERE key LIKE 'memory_rule_state:%' AND key <> ?",
+			).run(openRunId === null ? "" : ruleStateKey(openRunId));
+		} catch (e) {
+			ruleStateWriteFailed(openRunId ?? "", e);
 		}
 	}
 
@@ -580,29 +627,44 @@ export function createMemoryMonitor(deps: {
 	): void {
 		const { tracker, gaps } = freshTracker(run.id, skipTs);
 		run.tracker = tracker;
-		const base = baseFor(run, Math.min(lateTs, run.rebuildFrom));
-		const since = base ? asOf(base) : run.newestTs - RESTORE_MS;
-		const recent = new Map<number, RawSample>();
-		for (const s of rawSamples(run.id, since)) {
-			if (run.applied.has(s.ts) && !(base && s.ts <= since)) {
-				recent.set(s.ts, s);
+		const replayAfter = (base: EngineStateSnapshot | null) => {
+			const since = base ? asOf(base) : run.newestTs - RESTORE_MS;
+			const recent = new Map<number, RawSample>();
+			for (const s of rawSamples(run.id, since)) {
+				if (run.applied.has(s.ts) && !(base && s.ts <= since)) {
+					recent.set(s.ts, s);
+				}
 			}
-		}
-		const replay = [...recent.values()]
-			.sort((a, b) => a.ts - b.ts)
-			.map((s) =>
-				inputs(
-					run,
-					s,
-					gaps.get(s.ts) ?? false,
-					tracker.awakeAt(s.ts),
-				).engineInput(),
-			);
+			const replay = [...recent.values()]
+				.sort((a, b) => a.ts - b.ts)
+				.map((s) =>
+					inputs(
+						run,
+						s,
+						gaps.get(s.ts) ?? false,
+						tracker.awakeAt(s.ts),
+					).engineInput(),
+				);
+			const newest = evaluateNewest ? replay.pop() : undefined;
+			return { since, replay, newest };
+		};
 		const open = loadOpenFindings(db, run.id);
 		seeded = open.filter((f) => f.evidence.seeded === true);
 		const owned = open.filter((f) => f.evidence.seeded !== true);
-		const newest = evaluateNewest ? replay.pop() : undefined;
-		engine.restore(owned, replay, base);
+		let base = baseFor(run, Math.min(lateTs, run.rebuildFrom));
+		let { since, replay, newest } = replayAfter(base);
+		try {
+			engine.restore(owned, replay, base);
+		} catch (e) {
+			if (!base) throw e;
+			monitorLine(run.id, {
+				source: "worker",
+				message: `rule state checkpoint unusable (${e instanceof Error ? e.message : String(e)}); replaying the last 60 min`,
+			});
+			base = null;
+			({ since, replay, newest } = replayAfter(null));
+			engine.restore(owned, replay, null);
+		}
 		const transitions = newest ? engine.onSample(newest) : [];
 		// Checkpoints after the base may lack a late sample: drop them and
 		// checkpoint the rebuilt state instead.
@@ -611,10 +673,13 @@ export function createMemoryMonitor(deps: {
 			: [];
 		advanceCheckpoints(run, run.newestTs);
 		run.rebuildFrom = Number.POSITIVE_INFINITY;
+		// Saved after the newest sample's findings, as in applyInOrder: if
+		// storing them throws, the saved state still predates the late sample.
+		if (newest) {
+			for (const f of engine.open()) upsertFinding(db, f);
+			emit(transitions, newest.ts);
+		}
 		saveCheckpoints(run);
-		if (!newest) return;
-		for (const f of engine.open()) upsertFinding(db, f);
-		emit(transitions, newest.ts);
 	}
 
 	function endRun(run: RunState, ts: number): void {
@@ -664,7 +729,15 @@ export function createMemoryMonitor(deps: {
 		for (const r of runs) {
 			if (ends.get(r.appRunId) === "open") {
 				current = loadRun(r.appRunId, r.firstTs, skipTs);
-				Object.assign(current, readRuleState(r.appRunId));
+				const state = readRuleState(r.appRunId);
+				if (state.unreadable) {
+					monitorLine(r.appRunId, {
+						source: "worker",
+						message: "rule state unreadable; replaying the last 60 min",
+					});
+				}
+				current.checkpoints = state.checkpoints;
+				current.rebuildFrom = state.rebuildFrom;
 				engine = createRuleEngine({ appRunId: r.appRunId });
 				restoreEngine(current, skipTs, false, current.unappliedFrom);
 				continue;
@@ -678,6 +751,7 @@ export function createMemoryMonitor(deps: {
 				);
 			finalizeEnded(r.appRunId, r.firstTs, endTs);
 		}
+		dropEndedCheckpoints(current?.id ?? null);
 		dirty = false;
 		postStatus();
 	}
@@ -691,7 +765,6 @@ export function createMemoryMonitor(deps: {
 			)
 			.get(runId);
 		if (hasRaw) closeInProgress(loadRun(runId, firstTs, null));
-		dropCheckpoints(runId);
 		for (const f of open) {
 			const finding: Finding = { ...f, state: "resolved" };
 			upsertFinding(db, finding);

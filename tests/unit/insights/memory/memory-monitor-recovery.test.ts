@@ -499,6 +499,94 @@ describe("createMemoryMonitor — restart after a renderer pause longer than the
 		expect(lines(b)).toEqual(lines(a));
 	});
 
+	it("a late sample whose open could not be stored still opens after the restart", async () => {
+		// 9 fresh min, a pause with fresh sample LATE inside it, then a fresh
+		// newest sample: delivered last, LATE completes 10 min at NEWEST.
+		const LATE = 19 + STALE - 25;
+		const NEWEST = 19 + STALE;
+		const phase = (i: number) => ({
+			mismatch: true,
+			stale: i >= 19 && i < NEWEST && i !== LATE,
+		});
+		const a = startWorker();
+		const b0 = startWorker();
+		for (let i = 0; i <= NEWEST; i += 1) {
+			if (i === LATE) continue;
+			deliver(a, rendererObs(i, phase(i)));
+			deliver(b0, rendererObs(i, phase(i)));
+		}
+		deliver(a, rendererObs(LATE, phase(LATE)));
+		expect(mismatchLines(a).map((l) => [l.event, l.ts])).toEqual([
+			["open", T0 + NEWEST * S],
+		]);
+		b0.db.exec(
+			"CREATE TRIGGER findings_fail BEFORE INSERT ON memory_findings BEGIN SELECT RAISE(ABORT, 'findings down'); END",
+		);
+		expect(() => deliver(b0, rendererObs(LATE, phase(LATE)))).toThrow(
+			"findings down",
+		);
+		b0.db.exec("DROP TRIGGER findings_fail");
+		const b = startWorker(b0);
+		deliver(a, rendererObs(NEWEST + 1, phase(NEWEST + 1)));
+		deliver(b, rendererObs(NEWEST + 1, phase(NEWEST + 1)));
+		await flush();
+		const ids = (w: Worker) =>
+			listFindings(w.db, RUN)
+				.filter((f) => f.rule === "count-mismatch")
+				.map((f) => [f.findingId, f.state, f.firstSeen]);
+		expect(ids(b)).toEqual(ids(a));
+		expect(mismatchLines(b).map((l) => [l.event, l.ts])).toEqual([
+			["open", T0 + (NEWEST + 1) * S],
+		]);
+	});
+
+	it.each([
+		["garbage", "{not json"],
+		["an unknown version", JSON.stringify({ v: 2, checkpoints: [] })],
+		[
+			"a malformed checkpoint",
+			JSON.stringify({
+				v: 1,
+				checkpoints: [
+					{ asOfTs: null, streaks: "nope", falseTimers: [], context: {} },
+				],
+				rebuildFrom: null,
+			}),
+		],
+	])(
+		"an unreadable rule-state row (%s) falls back, logs once and keeps analysing",
+		async (_name, row) => {
+			const w0 = startWorker();
+			const fresh = { mismatch: true, stale: false };
+			for (let i = 0; i < 5; i += 1) deliver(w0, rendererObs(i, fresh));
+			w0.db
+				.prepare("UPDATE meta SET value = ? WHERE key = ?")
+				.run(row, `memory_rule_state:${RUN}`);
+			const w = startWorker(w0);
+			for (let i = 5; i <= 21; i += 1) deliver(w, rendererObs(i, fresh));
+			await flush();
+			expect(mismatchLines(w).map((l) => [l.event, l.ts])).toEqual([
+				["open", T0 + 20 * S],
+			]);
+			const monitor = lines(w).filter((l) => l.event === "monitor");
+			expect(monitor).toHaveLength(1);
+			expect(monitor[0]!.detail).toMatchObject({ source: "worker" });
+		},
+	);
+
+	it("boot drops rule state of every run but the open one", () => {
+		const w0 = startWorker();
+		deliver(w0, rendererObs(0, { mismatch: false, stale: false }));
+		w0.db
+			.prepare("INSERT INTO meta(key, value) VALUES (?, ?)")
+			.run("memory_rule_state:ended-run", "{}");
+		startWorker(w0);
+		const keys = w0.db
+			.prepare("SELECT key FROM meta WHERE key LIKE 'memory_rule_state:%'")
+			.all();
+		expect(keys).toEqual([{ key: `memory_rule_state:${RUN}` }]);
+	});
+
 	it("a failed rule-state write logs one monitor line and capture continues", async () => {
 		const w = startWorker();
 		w.db.exec(
