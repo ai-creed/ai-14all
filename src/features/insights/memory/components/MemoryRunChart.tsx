@@ -116,11 +116,16 @@ function linePath(
 
 /**
  * Wall-clock time at which the run's awake uptime reaches `awakeMs`, read from
- * the points' own awake uptime. Between two points that span a suspend (wall
- * time outruns awake time by more than a sample gap) the uptime resumes at the
- * later point; otherwise it advances linearly.
+ * the points' own awake uptime. Inside awake-continuous stretches it advances
+ * linearly. Between two points that span a suspend (wall time outruns awake
+ * time by more than a sample gap) a band `start` snaps to the resume point and
+ * a band `end` to the pre-suspend point, so no band covers the sleep.
  */
-function awakeToWall(points: InsightsMemoryPoint[], awakeMs: number): number {
+function awakeToWall(
+	points: InsightsMemoryPoint[],
+	awakeMs: number,
+	edge: "start" | "end",
+): number {
 	const first = points[0];
 	if (awakeMs <= first.awakeMs) return first.ts - (first.awakeMs - awakeMs);
 	for (let i = 1; i < points.length; i++) {
@@ -129,7 +134,9 @@ function awakeToWall(points: InsightsMemoryPoint[], awakeMs: number): number {
 		if (cur.awakeMs < awakeMs) continue;
 		const dAwake = cur.awakeMs - prev.awakeMs;
 		const dWall = cur.ts - prev.ts;
-		if (dWall - dAwake > SUSPEND_GAP_MS || dAwake <= 0) return cur.ts;
+		if (dWall - dAwake > SUSPEND_GAP_MS || dAwake <= 0) {
+			return edge === "start" ? cur.ts : prev.ts;
+		}
 		return prev.ts + ((awakeMs - prev.awakeMs) / dAwake) * dWall;
 	}
 	const last = points[points.length - 1];
@@ -253,8 +260,14 @@ function ChartPlot({
 	// stretch where the run's awake uptime is within that hour.
 	const bands = typical.flatMap((entry) => {
 		if (!entry) return [];
-		const start = Math.max(awakeToWall(points, entry.hour * HOUR_MS), t0);
-		const end = Math.min(awakeToWall(points, (entry.hour + 1) * HOUR_MS), t1);
+		const start = Math.max(
+			awakeToWall(points, entry.hour * HOUR_MS, "start"),
+			t0,
+		);
+		const end = Math.min(
+			awakeToWall(points, (entry.hour + 1) * HOUR_MS, "end"),
+			t1,
+		);
 		return start < end ? [{ ...entry, start, end }] : [];
 	});
 

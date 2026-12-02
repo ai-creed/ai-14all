@@ -216,13 +216,22 @@ describe("MemoryRunChart", () => {
 		const { container } = renderChart({
 			points: slept,
 			findings: [],
-			typical: [null, null, { hour: 2, p25: 600 * MB, p75: 900 * MB, runs: 5 }],
+			typical: [
+				null,
+				{ hour: 1, p25: 500 * MB, p75: 800 * MB, runs: 5 },
+				{ hour: 2, p25: 600 * MB, p75: 900 * MB, runs: 5 },
+			],
 		});
 		const bands = container.querySelectorAll(".mem-chart .band");
-		expect(bands).toHaveLength(1);
+		expect(bands).toHaveLength(2);
 		const wallX = (ts: number) => ((ts - LAUNCH) / (13 * H)) * 1000;
-		const x = Number(bands[0].getAttribute("x"));
-		const width = Number(bands[0].getAttribute("width"));
+		// Hour 1 ends at the pre-suspend sample; it does not cover the sleep.
+		const x1 = Number(bands[0].getAttribute("x"));
+		const end1 = x1 + Number(bands[0].getAttribute("width"));
+		expect(x1).toBeCloseTo(wallX(LAUNCH + H), 1);
+		expect(end1).toBeCloseTo(wallX(LAUNCH + 2 * H - 30_000), 1);
+		const x = Number(bands[1].getAttribute("x"));
+		const width = Number(bands[1].getAttribute("width"));
 		// Starts at the resume sample, not at launch + 2 wall hours.
 		expect(x).toBeCloseTo(wallX(LAUNCH + 12 * H + 30_000), 1);
 		expect(x + width).toBeCloseTo(1000, 1);
@@ -235,8 +244,9 @@ describe("MemoryRunChart", () => {
 			"typical 600 MB–900 MB",
 		);
 		fireEvent.keyDown(wrap, { key: "ArrowLeft" });
-		expect(container.querySelector(".mem-tip")?.textContent).not.toContain(
-			"typical",
+		// The pre-suspend sample is in awake hour 1.
+		expect(container.querySelector(".mem-tip")?.textContent).toContain(
+			"typical 500 MB–800 MB",
 		);
 	});
 
