@@ -290,6 +290,7 @@ describe("MemoryView", () => {
 		const term = (
 			sessionId: string,
 			side: InsightsMemoryTerminalRow["side"],
+			over: Partial<InsightsMemoryTerminalRow> = {},
 		): InsightsMemoryTerminalRow => ({
 			sessionId,
 			side,
@@ -298,9 +299,11 @@ describe("MemoryView", () => {
 			worktreeId: null,
 			provider: "claude",
 			state: "live",
+			held: true,
 			rows: 100,
 			estLast: 5 * MB,
 			deltaRun: 0,
+			...over,
 		});
 		const { container } = renderView({
 			runs: [{ ...run, awakeMs: 3.5 * H }],
@@ -308,6 +311,11 @@ describe("MemoryView", () => {
 				term("a", "renderer"),
 				term("a", "main"),
 				term("b", "renderer"),
+				// Fully released: history, not held.
+				term("c", "renderer", { state: "exited", held: false }),
+				term("c", "main", { state: "exited", held: false }),
+				// Exited but still held.
+				term("d", "main", { state: "exited" }),
 			],
 			typical: [
 				{ hour: 0, p25: 100 * MB, p75: 200 * MB, runs: 5 },
@@ -320,6 +328,6 @@ describe("MemoryView", () => {
 		expect(tiles[0].querySelector(".s")?.textContent).toContain(
 			"above typical 700 MB–800 MB",
 		);
-		expect(tiles[1].querySelector(".s")?.textContent).toMatch(/^2 held · /);
+		expect(tiles[1].querySelector(".s")?.textContent).toMatch(/^3 held · /);
 	});
 });

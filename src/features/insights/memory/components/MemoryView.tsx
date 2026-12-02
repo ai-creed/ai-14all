@@ -225,7 +225,7 @@ export function MemoryView({
 			points,
 			findings,
 			data.typical,
-			table.length - 2,
+			table.filter((row) => row.held).length,
 			run?.awakeMs ?? 0,
 		);
 		content = (
