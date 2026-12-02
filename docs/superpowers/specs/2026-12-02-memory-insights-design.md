@@ -263,6 +263,12 @@ The worker evaluates the rules after each inserted sample. Each finding has:
 **Lifecycle:**
 - A finding **resolves** when its condition has been false for 30 min, or when its run ends.
   Orphans resolve as soon as the entry is gone.
+- A renderer-side condition (renderer `orphan-terminal`, renderer `count-mismatch`, renderer
+  `heap-trend`) is **unknown**, not false, on a sample whose renderer checks are skipped (stale
+  renderer part, §5, or no registry reported). Unknown pauses that key: its streak neither advances
+  nor resets, a false timer neither starts nor advances, and an open finding stays open with
+  `lastSeen` and `evidence` unchanged. Durations count only evaluated time (the interval ending at an
+  unknown sample is not counted). Only a gap resets a paused streak. Main-side keys are unaffected.
 - On each transition (`open`, `resolved`) the worker appends one JSONL line (§8).
 - `evidence` updates while the finding is open but is not re-logged; only `open` and `resolved` lines
   are written.
