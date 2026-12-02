@@ -13,9 +13,15 @@ const MB = 1024 * 1024;
 const H = 3_600_000;
 const LAUNCH = new Date(2026, 10, 27, 14, 2).getTime();
 
-function point(ts: number, total: number, terminalsEst: number) {
+function point(
+	ts: number,
+	total: number,
+	terminalsEst: number,
+	awakeMs = ts - LAUNCH,
+) {
 	return {
 		ts,
+		awakeMs,
 		total,
 		terminalsEst,
 		notAttributed: total - terminalsEst,
@@ -196,6 +202,42 @@ describe("MemoryRunChart", () => {
 		);
 		fireEvent.blur(wrap);
 		expect(container.querySelector(".mem-tip")).toBeNull();
+	});
+
+	it("places each typical band where the run's awake uptime is in that hour", () => {
+		// Two awake hours, ten hours asleep, then one more awake hour.
+		const slept = [
+			point(LAUNCH, 600 * MB, 40 * MB, 0),
+			point(LAUNCH + H, 650 * MB, 40 * MB, H),
+			point(LAUNCH + 2 * H - 30_000, 700 * MB, 40 * MB, 2 * H - 30_000),
+			point(LAUNCH + 12 * H + 30_000, 710 * MB, 40 * MB, 2 * H + 30_000),
+			point(LAUNCH + 13 * H, 720 * MB, 40 * MB, 3 * H),
+		];
+		const { container } = renderChart({
+			points: slept,
+			findings: [],
+			typical: [null, null, { hour: 2, p25: 600 * MB, p75: 900 * MB, runs: 5 }],
+		});
+		const bands = container.querySelectorAll(".mem-chart .band");
+		expect(bands).toHaveLength(1);
+		const wallX = (ts: number) => ((ts - LAUNCH) / (13 * H)) * 1000;
+		const x = Number(bands[0].getAttribute("x"));
+		const width = Number(bands[0].getAttribute("width"));
+		// Starts at the resume sample, not at launch + 2 wall hours.
+		expect(x).toBeCloseTo(wallX(LAUNCH + 12 * H + 30_000), 1);
+		expect(x + width).toBeCloseTo(1000, 1);
+
+		const wrap = container.querySelector(".mem-chart-wrap") as HTMLElement;
+		fireEvent.keyDown(wrap, { key: "End" });
+		fireEvent.keyDown(wrap, { key: "ArrowLeft" });
+		// The resumed sample is in awake hour 2, so its tooltip shows that band.
+		expect(container.querySelector(".mem-tip")?.textContent).toContain(
+			"typical 600 MB–900 MB",
+		);
+		fireEvent.keyDown(wrap, { key: "ArrowLeft" });
+		expect(container.querySelector(".mem-tip")?.textContent).not.toContain(
+			"typical",
+		);
 	});
 
 	it("shows the empty message but keeps the run picker when there are no points", () => {

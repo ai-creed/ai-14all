@@ -26,6 +26,9 @@ const DAY_MS = 24 * HOUR_MS;
 const MB = 1024 * 1024;
 const GRID_STEPS_MB = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192];
 const X_TICKS = 6;
+// Two points whose wall-time gap outruns their awake-time gap by more than
+// this span a suspend (the sampler's 90 s gap threshold).
+const SUSPEND_GAP_MS = 90_000;
 
 const RANGES: ReadonlyArray<{ value: MemoryRange; label: string }> = [
 	{ value: "1h", label: "1h" },
@@ -107,6 +110,28 @@ function linePath(
 				(i ? "L" : "M") + x(p.ts).toFixed(1) + " " + y(pick(p)).toFixed(1),
 		)
 		.join(" ");
+}
+
+/**
+ * Wall-clock time at which the run's awake uptime reaches `awakeMs`, read from
+ * the points' own awake uptime. Between two points that span a suspend (wall
+ * time outruns awake time by more than a sample gap) the uptime resumes at the
+ * later point; otherwise it advances linearly.
+ */
+function awakeToWall(points: InsightsMemoryPoint[], awakeMs: number): number {
+	const first = points[0];
+	if (awakeMs <= first.awakeMs) return first.ts - (first.awakeMs - awakeMs);
+	for (let i = 1; i < points.length; i++) {
+		const prev = points[i - 1];
+		const cur = points[i];
+		if (cur.awakeMs < awakeMs) continue;
+		const dAwake = cur.awakeMs - prev.awakeMs;
+		const dWall = cur.ts - prev.ts;
+		if (dWall - dAwake > SUSPEND_GAP_MS || dAwake <= 0) return cur.ts;
+		return prev.ts + ((awakeMs - prev.awakeMs) / dAwake) * dWall;
+	}
+	const last = points[points.length - 1];
+	return last.ts + (awakeMs - last.awakeMs);
 }
 
 function nearestIndex(points: InsightsMemoryPoint[], ts: number): number {
@@ -218,17 +243,14 @@ function ChartPlot({
 	const t1 = Math.max(points[points.length - 1].ts, t0 + 1);
 	const x = (ts: number) => ((ts - t0) / (t1 - t0)) * W;
 
-	// Typical bands are keyed by awake uptime hour; they are placed at the
-	// run's wall-clock launch + hour, an approximation that drifts right of
-	// true uptime by however long the machine slept.
-	const bands = run
-		? typical.flatMap((entry) => {
-				if (!entry) return [];
-				const start = Math.max(run.launchedAt + entry.hour * HOUR_MS, t0);
-				const end = Math.min(run.launchedAt + (entry.hour + 1) * HOUR_MS, t1);
-				return start < end ? [{ ...entry, start, end }] : [];
-			})
-		: [];
+	// Typical bands are keyed by awake uptime hour: each spans the wall-clock
+	// stretch where the run's awake uptime is within that hour.
+	const bands = typical.flatMap((entry) => {
+		if (!entry) return [];
+		const start = Math.max(awakeToWall(points, entry.hour * HOUR_MS), t0);
+		const end = Math.min(awakeToWall(points, (entry.hour + 1) * HOUR_MS), t1);
+		return start < end ? [{ ...entry, start, end }] : [];
+	});
 
 	const peak = Math.max(...points.map((p) => p.totalMax ?? p.total));
 	const step = gridStep(
@@ -274,13 +296,11 @@ function ChartPlot({
 
 	const hovered = hoverIdx !== null ? points[hoverIdx] : null;
 	const hoveredX = hovered ? x(hovered.ts) : 0;
-	const hoveredBand =
-		hovered && run
-			? (typical.find(
-					(entry) =>
-						entry?.hour === Math.floor((hovered.ts - run.launchedAt) / HOUR_MS),
-				) ?? null)
-			: null;
+	const hoveredBand = hovered
+		? (typical.find(
+				(entry) => entry?.hour === Math.floor(hovered.awakeMs / HOUR_MS),
+			) ?? null)
+		: null;
 
 	return (
 		<>
