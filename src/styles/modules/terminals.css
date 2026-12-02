@@ -685,12 +685,68 @@
 	}
 
 	/* ---- Hybrid focus indicator (terminal-ux-hardening spec §6) ------------ */
-	/* Border COLOR only — width stays the theme's slot width, no layout shift. */
-	.shell-terminal-slot[data-focus="typing"] {
-		border-color: var(--primary);
+	/* The selected pane is marked in its header, not its border: a coloured
+	 * border read as noise beside its neighbours' neutral ones. Recorded
+	 * gradient exception: docs/design-specs/2026-12-02-terminal-active-header-design.md.
+	 * The band is an overlay under the header's children, so layout and hit
+	 * targets are unchanged; only background-position animates. */
+	.shell-terminal-slot[data-focus] .shell-terminal-slot__header {
+		position: relative;
 	}
-	.shell-terminal-slot[data-focus="active"] {
-		border-color: color-mix(in srgb, var(--primary) 45%, var(--panel-border));
+	.shell-terminal-slot[data-focus] .shell-terminal-slot__header > * {
+		position: relative;
+	}
+	.shell-terminal-slot[data-focus="typing"]
+		.shell-terminal-slot__header::before,
+	.shell-terminal-slot[data-focus="active"]
+		.shell-terminal-slot__header::before {
+		content: "";
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+		background-repeat: no-repeat;
+	}
+	.shell-terminal-slot[data-focus="typing"]
+		.shell-terminal-slot__header::before {
+		background-image: linear-gradient(
+			90deg,
+			transparent 0%,
+			color-mix(in srgb, var(--primary) 22%, transparent) 50%,
+			transparent 100%
+		);
+		background-size: 50% 100%;
+		background-position: -100% 0;
+		animation: terminal-slot-header-sweep 4s linear infinite;
+	}
+	.shell-terminal-slot[data-focus="active"]
+		.shell-terminal-slot__header::before {
+		background-image: linear-gradient(
+			90deg,
+			color-mix(in srgb, var(--primary) 13%, transparent) 0%,
+			transparent 70%
+		);
+	}
+	@keyframes terminal-slot-header-sweep {
+		from {
+			background-position: -100% 0;
+		}
+		to {
+			background-position: 200% 0;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		/* No sweep: a still wash, stronger than the resting "active" one. */
+		.shell-terminal-slot[data-focus="typing"]
+			.shell-terminal-slot__header::before {
+			animation: none;
+			background-image: linear-gradient(
+				90deg,
+				color-mix(in srgb, var(--primary) 22%, transparent) 0%,
+				transparent 85%
+			);
+			background-size: 100% 100%;
+			background-position: 0 0;
+		}
 	}
 }
 

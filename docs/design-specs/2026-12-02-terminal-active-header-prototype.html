@@ -1,0 +1,626 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Terminal active-pane indicator — running header gradient (v1)</title>
+<style>
+/* ============================================================
+   Token blocks mirrored BYTE-VERBATIM from src/styles/tokens.css
+   (master @ c44cb7e8, lines 10–333, 2026-12-02): :root (dark) plus
+   [data-theme=light|warm|tui]. Slot/header rules copied from
+   src/styles/modules/terminals.css (.shell-terminal-slot*). No new tokens.
+   ============================================================ */
+:root {
+	/* Sharp, square corners across all themes (docs/superpowers/specs/
+	 * 2026-06-23-tui-traits-to-all-themes-design.md §3.1). light/warm inherit
+	 * this; tui already declares 0. Zeros every border-radius: var(--radius*)
+	 * and rounded-sm/md/lg utility. Pills (rounded-full/999px) and dots (50%)
+	 * are deliberate shapes and keep their radius. */
+	--radius: 0rem;
+	--background: oklch(0.129 0.042 264.695);
+	--foreground: oklch(0.984 0.003 247.858);
+	--card: oklch(0.208 0.042 265.755);
+	--card-foreground: oklch(0.984 0.003 247.858);
+	--popover: oklch(0.208 0.042 265.755);
+	--popover-foreground: oklch(0.984 0.003 247.858);
+	--primary: oklch(0.929 0.013 255.508);
+	--primary-foreground: oklch(0.208 0.042 265.755);
+	--secondary: oklch(0.279 0.041 260.031);
+	--secondary-foreground: oklch(0.984 0.003 247.858);
+	--muted: oklch(0.279 0.041 260.031);
+	--muted-foreground: oklch(0.704 0.04 256.788);
+	--accent: oklch(0.279 0.041 260.031);
+	--accent-foreground: oklch(0.984 0.003 247.858);
+	--destructive: oklch(0.704 0.191 22.216);
+	--border: oklch(1 0 0 / 10%);
+	--input: oklch(1 0 0 / 15%);
+	--ring: oklch(0.551 0.027 264.364);
+
+	/* ---- legacy bridge: existing shell.css names -> shadcn tokens ---- */
+	--app-bg: var(--background);
+	--panel-bg: var(--card);
+	--panel-bg-elevated: var(--popover);
+	--panel-border: var(--border);
+	--panel-border-strong: var(--ring);
+	--text-primary: var(--foreground);
+	--text-secondary: var(--muted-foreground);
+	--text-muted: var(--muted-foreground);
+	--accent-strong: var(--secondary);
+	--warning: oklch(0.828 0.122 75);
+	--info: oklch(0.72 0.13 235);
+	--success: oklch(0.72 0.15 155);
+	--danger: var(--destructive);
+	--ready: oklch(0.72 0.1 220);
+	--accent: var(--primary);
+
+	--radius-sm: max(0px, calc(var(--radius) - 4px));
+	--radius-md: max(0px, calc(var(--radius) - 3px));
+	--radius-lg: max(0px, calc(var(--radius) - 2px));
+	--space-1: 4px;
+	--space-2: 8px;
+	--space-3: 12px;
+	--space-4: 16px;
+	--space-5: 20px;
+	--space-6: 24px;
+
+	/* Chrome border + pane separator + provider identity tokens. Defaults
+	 * live here WITH their per-theme overrides (spec §4.1: a custom property
+	 * overridden by any theme is a theme token). */
+	--shell-border-width: 1px;
+	--pane-border-sessions: var(--panel-border);
+	--pane-border-session-info: var(--panel-border);
+	--pane-border-terminal: var(--panel-border);
+	--pane-border-review: var(--panel-border);
+	/* Inline comment-thread textarea surface (review module, slice 6):
+	 * tokenized out of shell.css's `[data-theme="light"] .shell-inline-thread__
+	 * textarea` rule — a real per-theme color swap (dark/warm/tui write on the
+	 * app background; light instead uses the elevated popover surface for
+	 * contrast against its flat-white body), which spec §4.2 reserves for
+	 * tokens.css rather than a module's [data-theme] block. */
+	--inline-thread-textarea-bg: var(--app-bg);
+	--sha-color: #a78bfa;
+	--provider-claude: #d97706;
+	--provider-codex: #2563eb;
+	--provider-ezio: #d6519e;
+	--provider-cursor: #0891b2;
+	--provider-antigravity: #7c3aed;
+
+	/* Character-grid tokens: defaults mirror the tui values (1ch/1lh are
+	 * theme-agnostic units; no non-tui consumer exists today), so every
+	 * [data-theme]-declared token has its :root default here. */
+	--cell-w: 1ch;
+	--cell-h: 1lh;
+
+	/* Workspace panel type ladder (docs/design-specs/2026-06-24-workspace-panel-rework-design.md §5) */
+	--ws-fs-header: 11px;
+	--ws-fs-repo: 15px;
+	--ws-fs-branch: 13px;
+	--ws-fs-path: 12px;
+	--ws-fs-chip: 11px;
+	--rail: oklch(0.42 0.02 256); /* solid tree-rail (dark default) */
+
+	/* Syntax-highlighting tokens for markdown code blocks (spec D15/D16):
+	 * the GitHub-dark palette on the themed --popover code background.
+	 * --hljs-section lifted #1f6feb → #58a6ff (3.9:1 → 7.0:1) to clear the
+	 * 4.5:1 gate (hljs-contrast.test.ts); all others carried verbatim. */
+	--hljs-fg: #c9d1d9;
+	--hljs-comment: #8b949e;
+	--hljs-keyword: #ff7b72;
+	--hljs-entity: #d2a8ff;
+	--hljs-constant: #79c0ff;
+	--hljs-string: #a5d6ff;
+	--hljs-builtin: #ffa657;
+	--hljs-name: #7ee787;
+	--hljs-section: #58a6ff;
+	--hljs-bullet: #f2cc60;
+	--hljs-addition-fg: #aff5b4;
+	--hljs-addition-bg: #033a16;
+	--hljs-deletion-fg: #ffdcd7;
+	--hljs-deletion-bg: #67060c;
+
+	color: var(--foreground);
+	background: var(--background);
+}
+
+/* ---- shadcn default tokens: LIGHT ---- */
+[data-theme="light"] {
+	--background: oklch(1 0 0);
+	--foreground: oklch(0.129 0.042 264.695);
+	--card: oklch(1 0 0);
+	--card-foreground: oklch(0.129 0.042 264.695);
+	--popover: oklch(1 0 0);
+	--popover-foreground: oklch(0.129 0.042 264.695);
+	--primary: oklch(0.208 0.042 265.755);
+	--primary-foreground: oklch(0.984 0.003 247.858);
+	--secondary: oklch(0.968 0.007 247.896);
+	--secondary-foreground: oklch(0.208 0.042 265.755);
+	--muted: oklch(0.968 0.007 247.896);
+	/* WCAG AAA (docs/theme-wcag-aaa-spec.md): secondary text — labels,
+	 * placeholders, timestamps, metadata. 0.5 was 5.99:1 (AA only); 0.42 ->
+	 * 8.46:1 on the flat-white surface, clearing AAA's 7:1. Most pervasive muted
+	 * text, so the highest-impact legibility fix; also lifts placeholders,
+	 * blockquotes and table headers (which bridge to it). */
+	--muted-foreground: oklch(0.42 0.046 257.417);
+	--accent-foreground: oklch(0.208 0.042 265.755);
+	/* AAA: 0.52 was ~6.26:1 (AA); 0.45 -> 8.48:1. --danger bridges to this. */
+	--destructive: oklch(0.45 0.24 27.325);
+	--border: oklch(0.929 0.013 255.508);
+	/* control border (inputs/textareas via border-input): 0.929 was 1.23:1.
+	 * 0.6 -> ~3.9:1 (WCAG 1.4.11). --border (decorative pane dividers) is left
+	 * lighter on purpose so the UI does not turn boxy. */
+	--input: oklch(0.6 0.04 257);
+	/* focus ring: 0.704 was 2.63:1; 0.55 -> 4.85:1 (WCAG 2.4.11). */
+	--ring: oklch(0.55 0.04 256.788);
+	--rail: oklch(0.8 0.012 256);
+	--accent: var(--primary);
+	/* AAA: 0.52 was ~5.54:1 (AA); 0.42 -> 8.58:1. */
+	--info: oklch(0.42 0.17 250);
+	/* light did NOT define --warning, so it inherited dark's gold (0.828) =
+	 * 1.73:1. AAA accessible amber: 0.55 was ~5.07:1 on white but only 4.31:1 on
+	 * the old gradient top (sub-AA); 0.43 -> 8.51:1 on the flat-white surface. */
+	--warning: oklch(0.43 0.14 60);
+	/* AAA: darker green for the reviewed marker on the flat-white surface. */
+	--success: oklch(0.52 0.15 155);
+	--ready: oklch(0.55 0.11 230);
+
+	/* GitHub-light palette (migrated from the deleted hljs-light.css).
+	 * --hljs-builtin darkened #e36209 → #953800 (3.5:1 → 7.4:1) and
+	 * --hljs-addition-fg #22863a → #116329 (4.5:1 → 7.1:1 on its bg) to
+	 * clear the gate; all others carried verbatim. Keyword (4.57:1) and
+	 * name (4.65:1) pass with slim margin — do not darken the background. */
+	--hljs-fg: #24292e;
+	--hljs-comment: #6a737d;
+	--hljs-keyword: #d73a49;
+	--hljs-entity: #6f42c1;
+	--hljs-constant: #005cc5;
+	--hljs-string: #032f62;
+	--hljs-builtin: #953800;
+	--hljs-name: #22863a;
+	--hljs-section: #005cc5;
+	--hljs-bullet: #735c0f;
+	--hljs-addition-fg: #116329;
+	--hljs-addition-bg: #f0fff4;
+	--hljs-deletion-fg: #b31d28;
+	--hljs-deletion-bg: #ffeef0;
+
+	/* Neutral pane separators — match --panel-border (like the tui theme). */
+	--pane-border-sessions: var(--panel-border);
+	--pane-border-session-info: var(--panel-border);
+	--pane-border-terminal: var(--panel-border);
+	--pane-border-review: var(--panel-border);
+	/* Elevated popover surface reads better than the flat-white app background
+	 * for the inline-thread textarea (review module, slice 6). */
+	--inline-thread-textarea-bg: var(--panel-bg-elevated);
+	--sha-color: #6d4cbc;
+	--provider-claude: #b45309;
+	--provider-codex: #1d4ed8;
+	--provider-ezio: #b3247e;
+	--provider-cursor: #0e7490;
+	--provider-antigravity: #6d28d9;
+}
+
+/* ---- warm theme: existing palette via shadcn token names ---- */
+[data-theme="warm"] {
+	--background: #221c15;
+	--foreground: #f6efe4;
+	--card: #2a231b;
+	--card-foreground: #f6efe4;
+	--popover: #342c22;
+	--popover-foreground: #f6efe4;
+	--border: #4a3f31;
+	/* focus ring: #6d5b46 was 2.60:1; #9a8266 -> 4.63:1 (WCAG 2.4.11). Control
+	 * borders (--input) are inherited white/15% = 3.38:1, already AA. */
+	--ring: #9a8266;
+	--rail: #6b5d48;
+	--primary: #e58a5e;
+	--primary-foreground: #221c15;
+	--secondary: #3d2817;
+	--secondary-foreground: #f6efe4;
+	--muted: #3d2817;
+	--muted-foreground: #cab999;
+	--accent: #e58a5e;
+	--accent-foreground: #221c15;
+	--destructive: #d97058;
+	--warning: #dda85e;
+	--success: oklch(0.74 0.14 150);
+	--danger: #d97058;
+	--ready: #4f9d8f;
+	/* warm did not define --info -> inherited dark's blue. Pinned explicitly so
+	 * a future :root edit cannot silently change it (passes at 6.95:1). */
+	--info: oklch(0.72 0.13 235);
+
+	/* Warm-native code palette (spec D16): amber keyword family around
+	 * --primary #e58a5e, sand strings, khaki comments — every value picked
+	 * ≥ 4.5:1 on the warm --popover #342c22 (hljs-contrast.test.ts). */
+	--hljs-fg: #f6efe4;
+	--hljs-comment: #cab999;
+	--hljs-keyword: #e58a5e;
+	--hljs-entity: #e8a9a0;
+	--hljs-constant: #7cc0b0;
+	--hljs-string: #d9c39a;
+	--hljs-builtin: #dda85e;
+	--hljs-name: #a3c585;
+	--hljs-section: #f0a06c;
+	--hljs-bullet: #d9b573;
+	--hljs-addition-fg: #b8e0b9;
+	--hljs-addition-bg: #1e3620;
+	--hljs-deletion-fg: #f0c4b8;
+	--hljs-deletion-bg: #4a201a;
+
+	/* Warm theme: a dark espresso/umber take on the terminal surfaces — keeps
+	 * the terminal-ish dark feel but trades the cool blue-grey for warm
+	 * browns, ivory text, and a terracotta accent. Preview with
+	 * document.documentElement.setAttribute("data-theme", "warm"). */
+	/* Neutral pane separators — match --panel-border (like the tui theme). */
+	--pane-border-sessions: var(--panel-border);
+	--pane-border-session-info: var(--panel-border);
+	--pane-border-terminal: var(--panel-border);
+	--pane-border-review: var(--panel-border);
+	--sha-color: #c4a0db;
+	--provider-claude: #e58a5e;
+	--provider-codex: #5a9bd6;
+	--provider-ezio: #d97aae;
+	--provider-cursor: #22b8d0;
+	--provider-antigravity: #8b5cf6;
+}
+
+/* ---- Terminal UI theme: WebTUI-style stepped ladder on shadcn token names
+ * (docs/tui-css-spec.md §4). Dark-launch palette — opt-in via the Theme menu;
+ * preview with document.documentElement.setAttribute("data-theme", "tui").
+ * Ladder mapping: background=bg0, card/popover=bg1, muted/secondary/accent=bg2,
+ * border=bg3 (solid, never alpha), foreground=fg0, muted-foreground=fg2.
+ * --primary is the xterm dark cursor teal so chrome matches the terminal. ---- */
+[data-theme="tui"] {
+	--radius: 0rem;
+	--background: oklch(0.16 0.015 240);
+	--foreground: oklch(0.96 0.01 200);
+	--card: oklch(0.2 0.015 240);
+	--card-foreground: var(--foreground);
+	--popover: oklch(0.2 0.015 240);
+	--popover-foreground: var(--foreground);
+	--primary: oklch(0.78 0.13 175);
+	--primary-foreground: oklch(0.16 0.015 240);
+	--secondary: oklch(0.26 0.015 240);
+	--secondary-foreground: var(--foreground);
+	--muted: oklch(0.26 0.015 240);
+	--muted-foreground: oklch(0.68 0.02 230);
+	--accent: oklch(0.26 0.015 240);
+	--accent-foreground: var(--foreground);
+	--destructive: oklch(0.704 0.191 22.216);
+	/* tui did not define these -> inherited dark's values (both pass on the tui
+	 * dark surface). Pinned explicitly so a future :root edit can't break tui. */
+	--warning: oklch(0.828 0.122 75);
+	--info: oklch(0.72 0.13 235);
+	--success: oklch(0.74 0.13 165);
+	--ready: oklch(0.75 0.1 200);
+	--border: oklch(0.34 0.015 240);
+	--input: oklch(0.26 0.015 240);
+	--ring: var(--primary);
+	--rail: oklch(0.44 0.015 240);
+
+	/* Ladder-conformant code palette (spec D16, docs/tui-css-spec.md):
+	 * cursor-teal keywords + xterm-style accents on the bg1 --popover.
+	 * Literal oklch values (no var() — the contrast test parses literals);
+	 * keyword deliberately equals --primary's value. */
+	--hljs-fg: oklch(0.96 0.01 200);
+	--hljs-comment: oklch(0.7 0.02 230);
+	--hljs-keyword: oklch(0.78 0.13 175);
+	--hljs-entity: oklch(0.85 0.08 300);
+	--hljs-constant: oklch(0.8 0.1 235);
+	--hljs-string: oklch(0.87 0.06 140);
+	--hljs-builtin: oklch(0.8 0.11 65);
+	--hljs-name: oklch(0.85 0.12 145);
+	--hljs-section: oklch(0.75 0.12 210);
+	--hljs-bullet: oklch(0.83 0.1 90);
+	--hljs-addition-fg: oklch(0.85 0.1 150);
+	--hljs-addition-bg: oklch(0.3 0.05 150);
+	--hljs-deletion-fg: oklch(0.85 0.08 25);
+	--hljs-deletion-bg: oklch(0.3 0.08 25);
+
+	/* Character-grid tokens (spec §4.6): pin line-height so 1lh is
+	 * deterministic for cell-sized layout and box-drawing borders. */
+	line-height: 1.4;
+	--cell-w: 1ch;
+	--cell-h: 1lh;
+
+	/* Pane accent borders become solid full-opacity lines instead of rgba
+	 * washes — crisp 1px lines read as box-drawing (spec D3). */
+	--pane-border-sessions: var(--panel-border);
+	--pane-border-session-info: var(--panel-border);
+	--pane-border-terminal: var(--panel-border);
+	--pane-border-review: var(--panel-border);
+	/* Heavier chrome borders read as box-drawing rules. The 1px default for
+	 * `--shell-border-width` is declared above in :root block, and chrome
+	 * borders draw with `var(--shell-border-width) solid …`; here it widens to 2px. */
+	--shell-border-width: 2px;
+}
+
+/* ---------- page scaffold (prototype only) ---------- */
+html, body { margin: 0; height: 100%; }
+body {
+	font-family: "SF Mono", "Meslo LG S", ui-monospace, Menlo, monospace;
+	font-size: 13px;
+	background: var(--background);
+	color: var(--foreground);
+	display: grid;
+	grid-template-columns: 280px 1fr;
+}
+.controls {
+	border-right: var(--shell-border-width) solid var(--border);
+	padding: 16px;
+	background: var(--card);
+	overflow: auto;
+}
+.controls h1 { font-size: 13px; margin: 0 0 4px; }
+.controls .sub { font-size: 10px; color: var(--muted-foreground); margin: 0 0 16px; }
+.group { margin-bottom: 14px; }
+.lbl { font-size: 9px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted-foreground); margin-bottom: 6px; }
+.row { display: flex; flex-wrap: wrap; gap: 4px; }
+.ctl-btn {
+	font: inherit; font-size: 11px;
+	background: none; color: var(--muted-foreground);
+	border: var(--shell-border-width) solid var(--border);
+	padding: 3px 8px; cursor: pointer;
+}
+.ctl-btn:hover { color: var(--foreground); border-color: var(--muted-foreground); }
+.ctl-btn.on { background: var(--muted); color: var(--foreground); border-color: var(--muted-foreground); }
+.note p { font-size: 10px; line-height: 1.5; color: var(--muted-foreground); margin: 0 0 8px; }
+.note b { color: var(--foreground); font-weight: 600; }
+.note .warn { color: var(--warning); }
+.stage { padding: 16px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.stage-cap { font-size: 10px; color: var(--muted-foreground); }
+
+/* ---------- terminal grid: copied from terminals.css ---------- */
+.shell-terminal-grid {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	grid-template-rows: 1fr 1fr;
+	column-gap: 4px;
+	row-gap: 0;
+	height: 560px;
+	background: var(--background);
+}
+.shell-terminal-slot {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	border: var(--shell-border-width) solid var(--panel-border);
+	border-radius: var(--radius-sm);
+	overflow: hidden;
+	cursor: text;
+}
+.shell-terminal-slot__header {
+	--slot-header-bg: color-mix(in srgb, var(--panel-border-strong) 40%, var(--panel-bg-elevated));
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 3px 8px;
+	font-size: 11px;
+	line-height: 1;
+	color: var(--text-primary);
+	background: var(--slot-header-bg);
+	border-top: 2px solid var(--panel-border-strong);
+	border-bottom: var(--shell-border-width) solid var(--panel-border-strong);
+	min-height: 18px;
+}
+.shell-terminal-slot[data-top-row="true"] .shell-terminal-slot__header { border-top: none; }
+[data-theme="tui"] .shell-terminal-slot__header {
+	--slot-header-bg: color-mix(in srgb, var(--panel-border) 40%, var(--panel-bg-elevated));
+	border-top-color: var(--panel-border);
+	border-bottom-color: var(--panel-border);
+}
+[data-theme="tui"] .shell-terminal-slot { border-width: 1px; }
+[data-theme="tui"] .shell-terminal-slot__header { border-bottom-width: 1px; }
+.shell-terminal-slot__label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; position: relative; }
+.shell-terminal-slot__badge { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; background: var(--text-muted); position: relative; }
+.shell-terminal-slot__badge[data-attention="activity"] { background: var(--warning); }
+.shell-terminal-slot__header .hbtn {
+	position: relative;
+	display: inline-flex; align-items: center; justify-content: center;
+	min-width: 18px; height: 18px;
+	color: var(--text-secondary); font-size: 11px;
+}
+.term-body {
+	flex: 1; min-height: 0;
+	background: var(--background);
+	padding: 6px 8px;
+	font-size: 12px; line-height: 1.45;
+	color: var(--muted-foreground);
+	white-space: pre; overflow: hidden;
+}
+.term-body .p { color: var(--primary); }
+.term-body .fg { color: var(--foreground); }
+.term-body .cur { display: inline-block; width: 7px; height: 13px; vertical-align: -2px; background: var(--muted-foreground); }
+.shell-terminal-slot[data-focus="typing"] .term-body .cur { background: var(--foreground); }
+
+/* ================= CURRENT (master) ================= */
+.v-current .shell-terminal-slot[data-focus="typing"] { border-color: var(--primary); }
+.v-current .shell-terminal-slot[data-focus="active"] {
+	border-color: color-mix(in srgb, var(--primary) 45%, var(--panel-border));
+}
+
+/* ================= A — running gradient header (requested) =================
+   Border stays neutral in every state. The header carries the signal:
+   a soft primary band sweeps left → right across the header fill.
+   typing  = band runs (2.4 s loop)
+   active  = band frozen at the left edge (selected pane, focus elsewhere)
+   none    = plain header                                                     */
+.v-grad .shell-terminal-slot[data-focus] .shell-terminal-slot__header::before {
+	content: "";
+	position: absolute; inset: 0;
+	pointer-events: none;
+	opacity: 0;
+	background-image: linear-gradient(
+		90deg,
+		transparent 0%,
+		color-mix(in srgb, var(--primary) var(--grad-strength), transparent) 50%,
+		transparent 100%
+	);
+	background-size: 50% 100%;
+	background-repeat: no-repeat;
+	background-position: -100% 0;
+}
+.v-grad .shell-terminal-slot[data-focus="typing"] .shell-terminal-slot__header::before {
+	opacity: 1;
+	animation: slot-header-sweep var(--grad-speed) linear infinite;
+}
+.v-grad .shell-terminal-slot[data-focus="active"] .shell-terminal-slot__header::before {
+	opacity: 1;
+	background-size: 100% 100%;
+	background-position: 0 0;
+	background-image: linear-gradient(
+		90deg,
+		color-mix(in srgb, var(--primary) var(--grad-strength-rest), transparent) 0%,
+		transparent 70%
+	);
+}
+@keyframes slot-header-sweep {
+	from { background-position: -100% 0; }
+	to   { background-position: 200% 0; }
+}
+
+/* ================= B — running underline (rule-conforming) =================
+   No gradient on the fill: a 2px solid --primary segment travels along the
+   header's bottom edge. typing = runs; active = full static 2px line.        */
+.v-line .shell-terminal-slot[data-focus] .shell-terminal-slot__header::after {
+	content: "";
+	position: absolute; left: 0; right: 0; bottom: calc(-1 * var(--shell-border-width));
+	height: 2px;
+	pointer-events: none;
+	background: linear-gradient(var(--primary), var(--primary)) no-repeat;
+	background-size: 30% 100%;
+	background-position: -100% 0;
+}
+.v-line .shell-terminal-slot[data-focus="typing"] .shell-terminal-slot__header::after {
+	animation: slot-header-line var(--grad-speed) linear infinite;
+}
+.v-line .shell-terminal-slot[data-focus="active"] .shell-terminal-slot__header::after {
+	background: color-mix(in srgb, var(--primary) 45%, var(--panel-border));
+}
+@keyframes slot-header-line {
+	from { background-position: -50% 0; }
+	to   { background-position: 150% 0; }
+}
+
+/* reduced motion: no sweep — the frozen state carries the signal */
+.reduce .shell-terminal-slot__header::before,
+.reduce .shell-terminal-slot__header::after { animation: none !important; }
+.reduce.v-grad .shell-terminal-slot[data-focus="typing"] .shell-terminal-slot__header::before {
+	background-size: 100% 100%; background-position: 0 0;
+	background-image: linear-gradient(90deg, color-mix(in srgb, var(--primary) var(--grad-strength), transparent) 0%, transparent 85%);
+}
+.reduce.v-line .shell-terminal-slot[data-focus="typing"] .shell-terminal-slot__header::after {
+	background: var(--primary);
+}
+@media (prefers-reduced-motion: reduce) {
+	.shell-terminal-slot__header::before, .shell-terminal-slot__header::after { animation: none !important; }
+}
+
+#grid-wrap { --grad-speed: 2.4s; --grad-strength: 35%; --grad-strength-rest: 22%; }
+</style>
+</head>
+<body>
+<div class="controls">
+	<h1>Terminal · active pane</h1>
+	<p class="sub">prototype v1 · 2026-12-02 · header gradient instead of border</p>
+
+	<div class="group"><div class="lbl">theme</div><div class="row" id="ctl-theme">
+		<button class="ctl-btn on" data-v="dark">dark</button>
+		<button class="ctl-btn" data-v="light">light</button>
+		<button class="ctl-btn" data-v="warm">warm</button>
+		<button class="ctl-btn" data-v="tui">tui</button>
+	</div></div>
+
+	<div class="group"><div class="lbl">variant</div><div class="row" id="ctl-var">
+		<button class="ctl-btn" data-v="current">current (border)</button>
+		<button class="ctl-btn on" data-v="grad">A · running gradient</button>
+		<button class="ctl-btn" data-v="line">B · running underline</button>
+	</div></div>
+
+	<div class="group"><div class="lbl">focus state of selected pane</div><div class="row" id="ctl-focus">
+		<button class="ctl-btn on" data-v="typing">typing</button>
+		<button class="ctl-btn" data-v="active">selected, focus elsewhere</button>
+	</div></div>
+
+	<div class="group"><div class="lbl">sweep speed</div><div class="row" id="ctl-speed">
+		<button class="ctl-btn" data-v="1.6s">fast 1.6s</button>
+		<button class="ctl-btn on" data-v="2.4s">medium 2.4s</button>
+		<button class="ctl-btn" data-v="4s">slow 4s</button>
+	</div></div>
+
+	<div class="group"><div class="lbl">gradient strength (A)</div><div class="row" id="ctl-str">
+		<button class="ctl-btn" data-v="22%">soft</button>
+		<button class="ctl-btn on" data-v="35%">medium</button>
+		<button class="ctl-btn" data-v="55%">strong</button>
+	</div></div>
+
+	<div class="group"><div class="lbl">motion</div><div class="row" id="ctl-motion">
+		<button class="ctl-btn on" data-v="full">full</button>
+		<button class="ctl-btn" data-v="reduce">reduced motion</button>
+	</div></div>
+
+	<div class="group note">
+		<p><b>Click any pane</b> to select it. All pane borders stay the neutral panel border in every variant except "current".</p>
+		<p><b>A</b> — a soft <b>--primary</b> band runs left → right across the header fill while you type. When the pane is selected but focus is elsewhere (header button, sidebar), the band stops and rests as a faint wash on the left.</p>
+		<p><b>B</b> — same idea without a gradient fill: a short solid --primary segment runs along the header's bottom edge; resting = a full static line.</p>
+		<p class="warn">Design-language rule: "no gradient decoration on components". A breaks it on purpose (your request) — if you pick A, the rule gets a recorded exception for the active-pane header. B stays inside the rules.</p>
+		<p><b>Reduced motion</b> — OS setting freezes the sweep; the resting state still marks the pane.</p>
+	</div>
+</div>
+
+<div class="stage">
+	<div class="stage-cap">terminal panel — 2 × 2 grid · selected pane shown with the chosen variant</div>
+	<div id="grid-wrap" class="v-grad">
+		<div class="shell-terminal-grid" id="grid"></div>
+	</div>
+</div>
+
+<script>
+const panes = [
+	{ label: "claude · blackroom/main", badge: "activity", lines: ['<span class="p">✻</span> Reading src/server/routes.ts', '  ⎿ 214 lines', '', '<span class="p">✻</span> Updating the page loader…', '', '<span class="fg">› </span><span class="cur"></span>'] },
+	{ label: "codex · blackroom/main", badge: "", lines: ['<span class="p">•</span> Ran pnpm test --filter server', '  └ 128 passed', '', '<span class="p">•</span> Explored', '  └ Read pages.ts', '', '<span class="fg">› </span><span class="cur"></span>'] },
+	{ label: "zsh · blackroom/main", badge: "", lines: ['<span class="p">~/Dev/blackroom</span> on <span class="fg">main</span>', '<span class="fg">❯</span> git status --short', ' M src/server/routes.ts', '?? src/pages/new.tsx', '<span class="p">~/Dev/blackroom</span> on <span class="fg">main</span>', '<span class="fg">❯</span> <span class="cur"></span>'] },
+	{ label: "zsh · dev server", badge: "", lines: ['  VITE v6.2.0  ready in 412 ms', '', '  ➜  Local:   http://localhost:5173/', '  ➜  press h + enter to show help', '', '<span class="fg">10:41:02</span> page reload src/pages/new.tsx', '<span class="cur"></span>'] },
+];
+let selected = 0, focusMode = "typing";
+const grid = document.getElementById("grid");
+function render() {
+	grid.innerHTML = "";
+	panes.forEach((p, i) => {
+		const slot = document.createElement("div");
+		slot.className = "shell-terminal-slot";
+		if (i < 2) slot.dataset.topRow = "true";
+		if (i === selected) slot.dataset.focus = focusMode;
+		slot.innerHTML =
+			`<div class="shell-terminal-slot__header">
+				<span class="shell-terminal-slot__badge"${p.badge ? ` data-attention="${p.badge}"` : ""}></span>
+				<span class="shell-terminal-slot__label">${p.label}</span>
+				<span class="hbtn">⤢</span><span class="hbtn">×</span>
+			</div>
+			<div class="term-body">${p.lines.join("\n")}</div>`;
+		slot.addEventListener("click", () => { selected = i; render(); });
+		grid.appendChild(slot);
+	});
+}
+function wire(id, fn) {
+	const row = document.getElementById(id);
+	row.addEventListener("click", (e) => {
+		const b = e.target.closest(".ctl-btn"); if (!b) return;
+		row.querySelectorAll(".ctl-btn").forEach((x) => x.classList.toggle("on", x === b));
+		fn(b.dataset.v);
+	});
+}
+const wrap = document.getElementById("grid-wrap");
+wire("ctl-theme", (v) => document.documentElement.dataset.theme = v);
+wire("ctl-var", (v) => { wrap.classList.remove("v-current", "v-grad", "v-line"); wrap.classList.add("v-" + v); });
+wire("ctl-focus", (v) => { focusMode = v; render(); });
+wire("ctl-speed", (v) => wrap.style.setProperty("--grad-speed", v));
+wire("ctl-str", (v) => { wrap.style.setProperty("--grad-strength", v); wrap.style.setProperty("--grad-strength-rest", `calc(${v} * 0.6)`); });
+wire("ctl-motion", (v) => wrap.classList.toggle("reduce", v === "reduce"));
+render();
+</script>
+</body>
+</html>
