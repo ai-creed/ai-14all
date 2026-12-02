@@ -10,6 +10,7 @@ import {
 	countMismatchHits,
 	heapTrendHit,
 	orphanHits,
+	rendererCheckSkipped,
 	unattributedGrowthHit,
 } from "./rules.js";
 import type { SampleTotals } from "./totals.js";
@@ -107,14 +108,29 @@ function contextOf(input: EngineSampleInput): TransitionContext {
 	};
 }
 
+/**
+ * Streaks and false timers count only evaluated samples. A sample whose
+ * renderer checks were skipped (rendererCheckSkipped) pauses every
+ * renderer-side key: the streak neither advances nor resets, the false timer
+ * neither starts nor advances, and the interval ending at that sample is not
+ * counted. Only a gap resets them.
+ */
 interface Streak {
+	key: RuleKey;
 	start: number;
 	samples: number;
+	heldMs: number;
+	lastTs: number;
+}
+
+interface FalseTimer {
+	ms: number;
+	lastTs: number;
 }
 
 interface OpenEntry {
 	finding: Finding;
-	falseSince: number | null;
+	falseTimer: FalseTimer | null;
 }
 
 export function createRuleEngine(deps: {
@@ -127,16 +143,16 @@ export function createRuleEngine(deps: {
 	let openByKey = new Map<string, OpenEntry>();
 	let lastContext: TransitionContext = EMPTY_CONTEXT;
 
-	function holdReached(rule: MemoryRule, streak: Streak, ts: number): boolean {
-		switch (rule) {
+	function holdReached(streak: Streak): boolean {
+		switch (streak.key.rule) {
 			case "orphan-terminal":
 				return streak.samples >= rules.orphanSamples;
 			case "count-mismatch":
-				return ts - streak.start >= rules.countMismatchMs;
+				return streak.heldMs >= rules.countMismatchMs;
 			case "above-typical":
-				return ts - streak.start >= rules.aboveTypicalHoldMs;
+				return streak.heldMs >= rules.aboveTypicalHoldMs;
 			case "absolute-ceiling":
-				return ts - streak.start >= rules.ceilingHoldMs;
+				return streak.heldMs >= rules.ceilingHoldMs;
 			case "heap-trend":
 			case "unattributed-growth":
 				return true;
@@ -163,7 +179,7 @@ export function createRuleEngine(deps: {
 		]) {
 			if (hit) hits.push(hit);
 		}
-		return hits;
+		return hits.filter((hit) => !rendererCheckSkipped(input.sample, hit.key));
 	}
 
 	function resolve(entry: OpenEntry, key: string): Transition {
@@ -182,27 +198,38 @@ export function createRuleEngine(deps: {
 		lastContext = contextOf(input);
 		if (gap) {
 			streaks = new Map();
-			for (const entry of openByKey.values()) entry.falseSince = null;
+			for (const entry of openByKey.values()) entry.falseTimer = null;
 		}
+		const skipped = (key: RuleKey) => rendererCheckSkipped(input.sample, key);
 		const hits = new Map<string, Hit>();
 		for (const hit of evaluate(input)) hits.set(keyString(hit.key), hit);
 
 		const out: Transition[] = [];
-		for (const key of [...streaks.keys()]) {
-			if (!hits.has(key)) streaks.delete(key);
+		for (const [key, streak] of [...streaks]) {
+			if (hits.has(key)) continue;
+			if (skipped(streak.key)) streak.lastTs = ts;
+			else streaks.delete(key);
 		}
 		for (const [key, hit] of hits) {
 			const open = openByKey.get(key);
 			if (open) {
-				open.falseSince = null;
+				open.falseTimer = null;
 				open.finding.lastSeen = ts;
 				open.finding.evidence = hit.evidence;
 				continue;
 			}
-			const streak = streaks.get(key) ?? { start: ts, samples: 0 };
+			const streak = streaks.get(key) ?? {
+				key: hit.key,
+				start: ts,
+				samples: 0,
+				heldMs: 0,
+				lastTs: ts,
+			};
 			streak.samples += 1;
+			streak.heldMs += ts - streak.lastTs;
+			streak.lastTs = ts;
 			streaks.set(key, streak);
-			if (!emit || !holdReached(hit.key.rule, streak, ts)) continue;
+			if (!emit || !holdReached(streak)) continue;
 			const finding: Finding = {
 				findingId: findingId(appRunId, hit.key, streak.start),
 				appRunId,
@@ -216,7 +243,7 @@ export function createRuleEngine(deps: {
 				acknowledgedAt: null,
 				evidence: hit.evidence,
 			};
-			openByKey.set(key, { finding, falseSince: null });
+			openByKey.set(key, { finding, falseTimer: null });
 			streaks.delete(key);
 			out.push({
 				event: "open",
@@ -226,11 +253,18 @@ export function createRuleEngine(deps: {
 		}
 		for (const [key, entry] of [...openByKey]) {
 			if (hits.has(key)) continue;
-			entry.falseSince ??= ts;
+			if (skipped(entry.finding)) {
+				if (entry.falseTimer) entry.falseTimer.lastTs = ts;
+				continue;
+			}
+			const timer = entry.falseTimer ?? { ms: 0, lastTs: ts };
+			timer.ms += ts - timer.lastTs;
+			timer.lastTs = ts;
+			entry.falseTimer = timer;
 			if (!emit || gap) continue;
 			const expired =
 				entry.finding.rule === "orphan-terminal" ||
-				ts - entry.falseSince >= rules.resolveAfterMs;
+				timer.ms >= rules.resolveAfterMs;
 			if (expired) out.push(resolve(entry, key));
 		}
 		return out;
@@ -266,7 +300,7 @@ export function createRuleEngine(deps: {
 				if (finding.state !== "open") continue;
 				openByKey.set(keyString(finding), {
 					finding: { ...finding },
-					falseSince: null,
+					falseTimer: null,
 				});
 			}
 			for (const input of recent) apply(input, false);

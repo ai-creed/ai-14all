@@ -450,3 +450,129 @@ describe("lifecycle: carried engine cases", () => {
 		);
 	});
 });
+
+describe("lifecycle: stale renderer samples are not evaluated", () => {
+	const removedEntry = {
+		...rendererPartFixture().entries![0]!,
+		sessionId: "term-9",
+		processSessionId: "proc-9",
+		removed: true,
+	};
+
+	function rendererSample(opts: {
+		stale?: boolean;
+		removed?: boolean;
+		expectedIds?: string[];
+	}): AppMemory {
+		const part = rendererPartFixture();
+		return build({
+			overrides: {
+				rendererStale: opts.stale ?? false,
+				mainWindow: {
+					...part,
+					entries: opts.removed
+						? [...part.entries!, removedEntry]
+						: part.entries,
+					expected: (opts.expectedIds ?? ["term-1"]).map((id) => ({
+						terminalSessionId: id,
+						processSessionId: id.replace("term", "proc"),
+					})),
+				},
+			},
+		});
+	}
+
+	function drive(samples: AppMemory[]) {
+		const engine = createRuleEngine({ appRunId: "run-1" });
+		const marks: Array<[string, number]> = [];
+		const tsAt = (i: number) => T0 + i * STEP;
+		samples.forEach((sample, i) => {
+			const out = engine.onSample({
+				ts: tsAt(i),
+				gap: false,
+				sample,
+				totals: resolveSampleTotals(sample, new Map()),
+				windows: [],
+				nowAwakeMs: i * STEP,
+				typical: null,
+			});
+			for (const t of out) {
+				marks.push([
+					`${t.event}:${t.finding.rule}:${t.finding.process}`,
+					tsAt(i),
+				]);
+			}
+		});
+		return { engine, marks, tsAt };
+	}
+
+	const repeat = (n: number, sample: AppMemory) =>
+		Array.from({ length: n }, () => sample);
+
+	it("an open renderer orphan stays open through a stale sample and resolves only when the entry is gone", () => {
+		const held = rendererSample({ removed: true });
+		const staleHeld = rendererSample({ removed: true, stale: true });
+		const gone = rendererSample({});
+		const opened = drive(repeat(3, held));
+		expect(opened.marks).toEqual([
+			["open:orphan-terminal:renderer", opened.tsAt(2)],
+		]);
+		const before = opened.engine.open()[0]!;
+
+		const stale = drive([...repeat(3, held), staleHeld]);
+		expect(stale.marks).toEqual(opened.marks);
+		const afterStale = stale.engine.open();
+		expect(afterStale).toHaveLength(1);
+		expect(afterStale[0]).toEqual(before);
+
+		const full = drive([...repeat(3, held), staleHeld, held, gone]);
+		expect(full.marks).toEqual([
+			["open:orphan-terminal:renderer", full.tsAt(2)],
+			["resolved:orphan-terminal:renderer", full.tsAt(5)],
+		]);
+	});
+
+	it("a stale sample pauses a renderer orphan streak without counting or resetting it", () => {
+		const held = rendererSample({ removed: true });
+		const staleHeld = rendererSample({ removed: true, stale: true });
+		const run = drive([held, held, staleHeld, held]);
+		expect(run.marks).toEqual([["open:orphan-terminal:renderer", run.tsAt(3)]]);
+		expect(run.engine.open()[0]!.firstSeen).toBe(run.tsAt(0));
+	});
+
+	it("stale time inside a renderer count-mismatch resolve interval does not count as false", () => {
+		const mismatch = rendererSample({ expectedIds: ["term-1", "term-2"] });
+		const staleMismatch = rendererSample({
+			expectedIds: ["term-1", "term-2"],
+			stale: true,
+		});
+		const clear = rendererSample({});
+		const holdSamples = MEMORY_RULES.countMismatchMs / STEP + 1;
+		const staleSamples = (10 * MIN) / STEP;
+		const resolveSamples = MEMORY_RULES.resolveAfterMs / STEP;
+		const run = drive([
+			...repeat(holdSamples, mismatch),
+			...repeat(5, clear),
+			...repeat(staleSamples, staleMismatch),
+			...repeat(resolveSamples, clear),
+		]);
+		const clearStart = holdSamples;
+		expect(run.marks).toEqual([
+			["open:count-mismatch:renderer", run.tsAt(holdSamples - 1)],
+			[
+				"resolved:count-mismatch:renderer",
+				run.tsAt(clearStart + resolveSamples + staleSamples),
+			],
+		]);
+	});
+
+	it("main-side orphans open and resolve regardless of renderer staleness", () => {
+		const stale = (sample: AppMemory) =>
+			({ ...sample, rendererStale: true }) satisfies AppMemory;
+		const run = drive([...repeat(3, stale(orphanSample())), stale(build())]);
+		expect(run.marks).toEqual([
+			["open:orphan-terminal:main", run.tsAt(2)],
+			["resolved:orphan-terminal:main", run.tsAt(3)],
+		]);
+	});
+});

@@ -34,10 +34,35 @@ function difference(a: Iterable<string>, b: ReadonlySet<string>): string[] {
 	return sorted([...a].filter((id) => !b.has(id)));
 }
 
+function rendererEntries(sample: AppMemory) {
+	if (sample.rendererStale) return null;
+	return sample.mainWindow?.entries ?? null;
+}
+
 function rendererRegistry(sample: AppMemory) {
-	const part = sample.mainWindow;
-	if (sample.rendererStale || !part?.entries || !part.expected) return null;
-	return { entries: part.entries, expected: part.expected };
+	const entries = rendererEntries(sample);
+	const expected = sample.mainWindow?.expected;
+	if (!entries || !expected) return null;
+	return { entries, expected };
+}
+
+/**
+ * True when this sample carries no renderer evidence for a renderer-side key,
+ * so its condition is unknown rather than false (§5: stale renderer checks are
+ * skipped). Main-side and process-less keys are always evaluated.
+ */
+export function rendererCheckSkipped(sample: AppMemory, key: RuleKey): boolean {
+	if (key.process !== "renderer") return false;
+	switch (key.rule) {
+		case "orphan-terminal":
+			return rendererEntries(sample) === null;
+		case "count-mismatch":
+			return rendererRegistry(sample) === null;
+		case "heap-trend":
+			return sample.rendererStale;
+		default:
+			return false;
+	}
 }
 
 export function orphanHits(sample: AppMemory): Hit[] {
@@ -47,9 +72,9 @@ export function orphanHits(sample: AppMemory): Hit[] {
 		severity: "critical",
 		evidence: { sessionId, side },
 	});
-	const part = sample.mainWindow;
-	if (!sample.rendererStale && part?.entries) {
-		const ids = part.entries.filter((e) => e.removed).map((e) => e.sessionId);
+	const entries = rendererEntries(sample);
+	if (entries) {
+		const ids = entries.filter((e) => e.removed).map((e) => e.sessionId);
 		for (const id of sorted(ids)) hits.push(hit("renderer", id));
 	}
 	const mainIds = sample.mainMirrors
