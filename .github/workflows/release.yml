@@ -63,6 +63,9 @@ jobs:
       - name: Unit tests
         run: pnpm test
 
+      - name: Enlarge runner display
+        run: bash scripts/ci/macos-display.sh
+
       - name: E2E tests
         run: pnpm test:e2e
 
