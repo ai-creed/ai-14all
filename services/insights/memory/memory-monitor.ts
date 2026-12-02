@@ -110,6 +110,16 @@ interface RunState {
 	 * in the in-progress window, so the checkpoints may lack it.
 	 */
 	unappliedFrom: number;
+	/** asOf of the newest checkpoint in the stored rule-state row. */
+	durableUpTo: number;
+	/**
+	 * Oldest sample in rule state that a stored checkpoint (asOf >= it) may
+	 * lack with no stored `rebuildFrom` covering it. A window holding a sample
+	 * from here on is stored only together with that marker.
+	 */
+	unmarkedFrom: number;
+	/** False while a boot fallback loads the run: windows stay in memory. */
+	persist: boolean;
 }
 
 function asOf(c: EngineStateSnapshot): number {
@@ -138,6 +148,10 @@ function ruleStateKey(runId: string): string {
 	return `memory_rule_state:${runId}`;
 }
 
+function errorText(e: unknown): string {
+	return e instanceof Error ? e.message : String(e);
+}
+
 function newRun(id: string, firstTs: number, startIndex = 0): RunState {
 	return {
 		id,
@@ -155,7 +169,14 @@ function newRun(id: string, firstTs: number, startIndex = 0): RunState {
 		checkpoints: [EMPTY_STATE],
 		rebuildFrom: Number.POSITIVE_INFINITY,
 		unappliedFrom: Number.POSITIVE_INFINITY,
+		durableUpTo: Number.NEGATIVE_INFINITY,
+		unmarkedFrom: Number.POSITIVE_INFINITY,
+		persist: true,
 	};
+}
+
+function newestAsOf(checkpoints: EngineStateSnapshot[]): number {
+	return Math.max(Number.NEGATIVE_INFINITY, ...checkpoints.map(asOf));
 }
 
 function probePids(sample: AppMemory): ProcessMetric[] {
@@ -301,7 +322,28 @@ export function createMemoryMonitor(deps: {
 
 	// ---- writes ---------------------------------------------------------
 
-	function persistWindow(runId: string, w: AppMemoryWindow): void {
+	/**
+	 * Stores a window. One holding an unmarked sample commits with the marker,
+	 * or not at all: the monitor then goes dirty and rebuilds from the DB.
+	 */
+	function persistWindow(run: RunState, w: AppMemoryWindow): void {
+		if (!run.persist) return;
+		if (!w.sampleTs.some((ts) => ts >= run.unmarkedFrom)) {
+			writeWindow(run.id, w);
+			return;
+		}
+		try {
+			db.transaction(() => {
+				writeRuleState(run, Math.min(run.rebuildFrom, run.unmarkedFrom));
+				writeWindow(run.id, w);
+			})();
+		} catch (e) {
+			dirty = true;
+			workerLine(run.id, `window not saved: ${errorText(e)}`);
+		}
+	}
+
+	function writeWindow(runId: string, w: AppMemoryWindow): void {
 		const eventId = `memwin_${runId}_${w.windowIndex}`;
 		const wrote = insertObservation(db, {
 			eventId,
@@ -334,7 +376,7 @@ export function createMemoryMonitor(deps: {
 		if (closed.length > 0) run.pending = [input];
 		else run.pending.push(input);
 		for (const w of closed) {
-			persistWindow(run.id, w);
+			persistWindow(run, w);
 			run.windows.push(w);
 		}
 		run.applied.add(input.ts);
@@ -344,7 +386,7 @@ export function createMemoryMonitor(deps: {
 		const w = run.acc.closeOnSuspend();
 		run.pending = [];
 		if (!w) return;
-		persistWindow(run.id, w);
+		persistWindow(run, w);
 		run.windows.push(w);
 	}
 
@@ -356,7 +398,6 @@ export function createMemoryMonitor(deps: {
 	function mergeLate(
 		run: RunState,
 		input: WindowInput,
-		persist = true,
 	): AppMemoryWindow | null {
 		if (run.acc.mergeLate(input) === "in-progress") {
 			run.applied.add(input.ts);
@@ -368,7 +409,7 @@ export function createMemoryMonitor(deps: {
 		);
 		if (i !== -1) {
 			const merged = mergeLateSample(run.windows[i]!, input);
-			if (merged && persist) persistWindow(run.id, merged);
+			if (merged) persistWindow(run, merged);
 			run.applied.add(input.ts);
 			if (!merged) return null;
 			run.windows[i] = merged;
@@ -377,7 +418,7 @@ export function createMemoryMonitor(deps: {
 		// Own partial window; the in-progress window moves to the next index.
 		const index = run.acc.nextIndex();
 		const own = lateSampleWindow(input, index);
-		if (persist) persistWindow(run.id, own);
+		persistWindow(run, own);
 		run.applied.add(input.ts);
 		run.windows.push(own);
 		run.acc = createWindowAccumulator(run.id, index + 1);
@@ -501,7 +542,11 @@ export function createMemoryMonitor(deps: {
 		});
 	}
 
-	/** One small upsert of the run's checkpoints with `rebuildFrom`; throws. */
+	/**
+	 * One small upsert of the run's checkpoints with `rebuildFrom`; throws.
+	 * The in-memory checkpoints hold every sample in rule state except those
+	 * from `run.rebuildFrom` on, so once stored nothing is unmarked.
+	 */
 	function writeRuleState(run: RunState, rebuildFrom: number): void {
 		setMeta(
 			db,
@@ -512,6 +557,8 @@ export function createMemoryMonitor(deps: {
 				rebuildFrom: Number.isFinite(rebuildFrom) ? rebuildFrom : null,
 			}),
 		);
+		run.durableUpTo = newestAsOf(run.checkpoints);
+		run.unmarkedFrom = Number.POSITIVE_INFINITY;
 	}
 
 	/**
@@ -580,16 +627,15 @@ export function createMemoryMonitor(deps: {
 	// ---- run state ------------------------------------------------------
 
 	/**
-	 * Rebuilds a run from the DB, applying every stored sample no window holds.
-	 * `lateFrom` is the oldest of them merged into or beside a stored window
-	 * (stored only with `persistLate`).
+	 * Rebuilds a run from the DB, applying every stored sample no window holds;
+	 * the windows it changes are stored unless `persist` is false.
 	 */
 	function loadRun(
 		runId: string,
 		firstTs: number,
 		skipTs: number | null,
-		persistLate = true,
-	): { run: RunState; lateFrom: number } {
+		persist = true,
+	): RunState {
 		const windows = (
 			db
 				.prepare(
@@ -604,6 +650,7 @@ export function createMemoryMonitor(deps: {
 			lastEnd = Math.max(lastEnd, w.tsEnd);
 		}
 		const run = newRun(runId, firstTs, next);
+		run.persist = persist;
 		run.windows = windows;
 		for (const w of windows) for (const ts of w.sampleTs) run.applied.add(ts);
 		const { tracker, gaps } = freshTracker(runId, skipTs);
@@ -620,13 +667,8 @@ export function createMemoryMonitor(deps: {
 				inputs(run, s, gaps.get(s.ts) ?? false, tracker.awakeAt(s.ts)).window,
 			);
 		}
-		const late = missing.filter((m) => m.ts <= lastEnd);
-		for (const s of late) {
-			mergeLate(
-				run,
-				inputs(run, s, false, tracker.awakeAt(s.ts)).window,
-				persistLate,
-			);
+		for (const s of missing.filter((m) => m.ts <= lastEnd)) {
+			mergeLate(run, inputs(run, s, false, tracker.awakeAt(s.ts)).window);
 		}
 		for (const ts of run.applied) run.newestTs = Math.max(run.newestTs, ts);
 
@@ -638,15 +680,16 @@ export function createMemoryMonitor(deps: {
 			.get(runId) as { last: number | null; failed: number | null };
 		run.lastProbeTs = probes.last;
 		run.probeFailureLogged = probes.failed === 1;
-		return { run, lateFrom: late[0]?.ts ?? Number.POSITIVE_INFINITY };
+		run.persist = true;
+		return run;
 	}
 
 	/**
-	 * Loads the open run with its stored rule state. Late samples boot merges
-	 * into stored windows commit with their `rebuildFrom` marker, so a failed
-	 * engine rebuild cannot leave them in a window that a later checkpoint
-	 * lacks. If that transaction fails, those merges stay in memory only and
-	 * the next boot finds the samples unapplied again.
+	 * Loads the open run with its stored rule state. Samples boot applies that
+	 * a stored checkpoint may lack commit with their `rebuildFrom` marker, so a
+	 * failed engine rebuild cannot leave them in a window that checkpoint
+	 * lacks. If that transaction fails, boot's windows stay in memory and the
+	 * samples stay unmarked (see persistWindow).
 	 */
 	function loadOpenRun(
 		runId: string,
@@ -663,27 +706,26 @@ export function createMemoryMonitor(deps: {
 		const withState = (run: RunState) => {
 			run.checkpoints = state.checkpoints;
 			run.rebuildFrom = state.rebuildFrom;
+			run.durableUpTo = newestAsOf(state.checkpoints);
 			return run;
 		};
+		const unmarked = (run: RunState) =>
+			run.unappliedFrom < run.rebuildFrom &&
+			run.unappliedFrom <= run.durableUpTo;
 		try {
 			return db.transaction(() => {
-				const { run, lateFrom } = loadRun(runId, firstTs, skipTs);
-				withState(run);
-				if (
-					lateFrom < run.rebuildFrom &&
-					run.checkpoints.some((c) => asOf(c) >= lateFrom)
-				) {
-					writeRuleState(run, lateFrom);
-					run.rebuildFrom = lateFrom;
+				const run = withState(loadRun(runId, firstTs, skipTs));
+				if (unmarked(run)) {
+					writeRuleState(run, run.unappliedFrom);
+					run.rebuildFrom = run.unappliedFrom;
 				}
 				return run;
 			})();
 		} catch (e) {
-			workerLine(
-				runId,
-				`late samples not merged into stored windows: ${e instanceof Error ? e.message : String(e)}`,
-			);
-			return withState(loadRun(runId, firstTs, skipTs, false).run);
+			workerLine(runId, `boot windows not saved: ${errorText(e)}`);
+			const run = withState(loadRun(runId, firstTs, skipTs, false));
+			if (unmarked(run)) run.unmarkedFrom = run.unappliedFrom;
+			return run;
 		}
 	}
 
@@ -832,7 +874,7 @@ export function createMemoryMonitor(deps: {
 				"SELECT 1 FROM observations WHERE kind = 'app.memory' AND app_run_id = ? LIMIT 1",
 			)
 			.get(runId);
-		if (hasRaw) closeInProgress(loadRun(runId, firstTs, null).run);
+		if (hasRaw) closeInProgress(loadRun(runId, firstTs, null));
 		for (const f of open) {
 			const finding: Finding = { ...f, state: "resolved" };
 			upsertFinding(db, finding);
@@ -862,7 +904,8 @@ export function createMemoryMonitor(deps: {
 		// The marker commits with the window merge: if the rebuild below never
 		// runs, the next boot still knows which checkpoints lack this sample.
 		const marks =
-			s.ts < run.rebuildFrom && run.checkpoints.some((c) => asOf(c) >= s.ts);
+			s.ts < run.rebuildFrom &&
+			(s.ts <= run.durableUpTo || run.checkpoints.some((c) => asOf(c) >= s.ts));
 		let changed: AppMemoryWindow | null;
 		try {
 			changed = db.transaction(() => {
@@ -873,10 +916,7 @@ export function createMemoryMonitor(deps: {
 			// Nothing committed, so the sample is in no window: the next apply
 			// rebuilds from the database, where boot finds it unapplied.
 			dirty = true;
-			workerLine(
-				run.id,
-				`late sample not merged: ${e instanceof Error ? e.message : String(e)}`,
-			);
+			workerLine(run.id, `late sample not merged: ${errorText(e)}`);
 			return;
 		}
 		if (marks) run.rebuildFrom = s.ts;

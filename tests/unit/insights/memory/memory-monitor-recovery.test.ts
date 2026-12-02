@@ -438,11 +438,20 @@ describe("createMemoryMonitor — restart after a renderer pause longer than the
 	 * then fresh samples: the late sample's 30 s complete the 10 minutes at
 	 * the first fresh sample. The pause ends in a later window than the pivot,
 	 * so a boot cannot recover the late sample from the in-progress window.
-	 * `b` reaches the restart via `lateInto`.
+	 * `b` reaches the restart via `lateInto`; with `second`, a stale sample in
+	 * the same window also arrives late, after it.
 	 */
-	function lateRun(lateInto: (b: Worker, late: ObservationInput) => void) {
+	function lateRun(
+		lateInto: (
+			b: Worker,
+			late: ObservationInput,
+			second?: ObservationInput,
+		) => void,
+		second = false,
+	) {
 		const LATE = 19 + STALE - 25;
 		const END = 19 + STALE + 20;
+		const lates = second ? [LATE, LATE + 2] : [LATE];
 		const phase = (i: number) => ({
 			mismatch: true,
 			stale: i >= 19 && i < END && i !== LATE,
@@ -450,12 +459,13 @@ describe("createMemoryMonitor — restart after a renderer pause longer than the
 		const a = startWorker();
 		const b0 = startWorker();
 		for (let i = 0; i < END; i += 1) {
-			if (i === LATE) continue;
+			if (lates.includes(i)) continue;
 			deliver(a, rendererObs(i, phase(i)));
 			deliver(b0, rendererObs(i, phase(i)));
 		}
-		deliver(a, rendererObs(LATE, phase(LATE)));
-		lateInto(b0, rendererObs(LATE, phase(LATE)));
+		const lateObs = lates.map((i) => rendererObs(i, phase(i)));
+		for (const obs of lateObs) deliver(a, obs);
+		lateInto(b0, lateObs[0]!, lateObs[1]);
 		const b = startWorker(b0);
 		for (let i = END; i < END + 2; i += 1) {
 			deliver(a, rendererObs(i, phase(i)));
@@ -509,10 +519,17 @@ describe("createMemoryMonitor — restart after a renderer pause longer than the
 			}
 			return prepare(sql);
 		}) as typeof db.prepare;
+		/** Restores `prepare`; returns how many injected failures went unused. */
 		return () => {
 			db.prepare = prepare;
+			return fail;
 		};
 	}
+
+	const monitorMessages = (w: Worker) =>
+		lines(w)
+			.filter((l) => l.event === "monitor")
+			.map((l) => (l.detail as { message: string }).message);
 
 	const transitions = (w: Worker) =>
 		lines(w).filter((l) => l.event !== "monitor");
@@ -532,32 +549,29 @@ describe("createMemoryMonitor — restart after a renderer pause longer than the
 	}
 
 	it.each([
-		[
-			"its invalidation write failed and its rebuild threw",
-			["INSERT INTO meta"],
-		],
-		["its window write failed", ["UPDATE observations SET payload"]],
-		[
-			"its window write failed and its rebuild threw",
-			["UPDATE observations SET payload"],
-		],
+		{
+			when: "its invalidation write failed",
+			fail: ["INSERT INTO meta"],
+		},
+		{
+			when: "its window write failed",
+			fail: ["UPDATE observations SET payload"],
+		},
 	])(
-		"recovers a late sample once after a restart when %s",
-		async (name, prefixes) => {
+		"recovers a late sample once after a restart when $when",
+		async ({ fail }) => {
 			let lateTs = 0;
 			const { a, b, openTs } = lateRun((b0, late) => {
 				lateTs = late.eventTs!;
-				const restore = prefixes.map((p) => failPrepare(b0.db, p));
-				if (name.includes("rebuild threw")) {
-					restore.push(failPrepare(b0.db, "SELECT 1 FROM observations o"));
-				}
-				try {
-					deliver(b0, late);
-				} catch {
-					// The worker core reports a throw; the restart below recovers.
-				}
-				for (const r of restore) r();
+				const restore = fail.map((p) => failPrepare(b0.db, p));
+				// Armed behind the merge (the finding's reproduction); the failed
+				// transaction stops before any rebuild, so it is never reached.
+				const rebuild = failPrepare(b0.db, "SELECT 1 FROM observations o");
+				expect(() => deliver(b0, late)).not.toThrow();
+				expect(rebuild()).toBe(1);
+				for (const r of restore.reverse()) expect(r()).toBe(0);
 				expectMarkedIffWindowed(b0, lateTs);
+				expect(windowTs(b0)).not.toContain(lateTs);
 			});
 			await flush();
 			expect(mismatchLines(a).map((l) => [l.event, l.ts])).toEqual([
@@ -569,6 +583,78 @@ describe("createMemoryMonitor — restart after a renderer pause longer than the
 			expect(windowTs(b)).toEqual(windowTs(a));
 		},
 	);
+
+	it("never stores a window holding a late sample its stale checkpoint lacks (dirty rebuild)", async () => {
+		// A gap at 5..9 shifts windows to start at 10 + 20k, so the 2 h pivot
+		// (sample 240) falls inside window [230, 250) and after LATE.
+		const LATE = 235;
+		const RESTART = 255;
+		const END = 29 + STALE + 20;
+		const skip = (i: number) => (i >= 5 && i < 10) || i === LATE;
+		const phase = (i: number) => ({
+			mismatch: true,
+			stale: i >= 29 && i < END && i !== LATE,
+		});
+		const both = (w: Worker[], from: number, to: number) => {
+			for (let i = from; i < to; i += 1) {
+				if (skip(i)) continue;
+				for (const x of w) deliver(x, rendererObs(i, phase(i)));
+			}
+		};
+		const a = startWorker();
+		const b0 = startWorker();
+		both([a, b0], 0, 246);
+		const late = rendererObs(LATE, phase(LATE));
+		deliver(a, late);
+		b0.db.exec(
+			"CREATE TRIGGER meta_fail BEFORE INSERT ON meta BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+		);
+		expect(() => deliver(b0, late)).not.toThrow();
+		// The in-progress window holding LATE closes at 250 under the fault.
+		both([a, b0], 246, RESTART);
+		b0.db.exec("DROP TRIGGER meta_fail");
+		const b = startWorker(b0);
+		both([a], RESTART, END + 2);
+		both([b], RESTART, END + 2);
+		await flush();
+		expect(mismatchLines(a).map((l) => [l.event, l.ts])).toEqual([
+			["open", T0 + END * S],
+		]);
+		expect(transitions(b)).toEqual(transitions(a));
+		expect(listFindings(b.db, RUN)).toEqual(listFindings(a.db, RUN));
+		expect(windowTs(b).filter((ts) => ts === T0 + LATE * S)).toHaveLength(1);
+		expect(windowTs(b)).toEqual(windowTs(a));
+		expect(monitorMessages(b)).toContain("window not saved: disk full");
+	});
+
+	it("never stores a window holding a late sample a boot fallback merged in memory", async () => {
+		let lateTs = 0;
+		const { a, b, openTs } = lateRun((b0, late, second) => {
+			lateTs = late.eventTs!;
+			b0.db.transaction(() => insertObservation(b0.db, late))();
+			b0.db.exec(
+				"CREATE TRIGGER meta_fail BEFORE INSERT ON meta BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+			);
+			// Boot cannot mark it, so merges it in memory only.
+			const b1 = startWorker(b0);
+			expect(windowTs(b1)).not.toContain(lateTs);
+			// A second late sample into the same window, still under the fault.
+			expect(() => deliver(b1, second!)).not.toThrow();
+			expect(windowTs(b1)).not.toContain(lateTs);
+			expect(monitorMessages(b1)).toContain(
+				"boot windows not saved: disk full",
+			);
+			b0.db.exec("DROP TRIGGER meta_fail");
+		}, true);
+		await flush();
+		expect(mismatchLines(a).map((l) => [l.event, l.ts])).toEqual([
+			["open", openTs],
+		]);
+		expect(transitions(b)).toEqual(transitions(a));
+		expect(listFindings(b.db, RUN)).toEqual(listFindings(a.db, RUN));
+		expect(windowTs(b).filter((ts) => ts === lateTs)).toHaveLength(1);
+		expect(windowTs(b)).toEqual(windowTs(a));
+	});
 
 	it.each([
 		["threw", []],
@@ -717,10 +803,7 @@ describe("createMemoryMonitor — restart after a renderer pause longer than the
 		await flush();
 		expect(held(w)).toEqual([lateTs]);
 		expect(mismatchLines(w).map((l) => l.event)).toEqual(["open"]);
-		const messages = lines(w)
-			.filter((l) => l.event === "monitor")
-			.map((l) => (l.detail as { message: string }).message);
-		expect(messages).toEqual([
+		expect(monitorMessages(w)).toEqual([
 			expect.stringMatching(/rule state not saved: disk full/),
 			expect.stringMatching(/late sample not merged: disk full/),
 			expect.stringMatching(/rule state not saved: disk full/),
