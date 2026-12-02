@@ -166,6 +166,36 @@ function evidence(
 
 const flush = () => new Promise((r) => setImmediate(r));
 
+/** Makes the next `fail` prepares of SQL starting with `prefix` throw. */
+function failPrepare(db: Database.Database, prefix: string, fail = 1) {
+	const prepare = db.prepare.bind(db);
+	db.prepare = ((sql: string) => {
+		if (fail > 0 && sql.trimStart().startsWith(prefix)) {
+			fail -= 1;
+			throw new Error(`injected: ${prefix}`);
+		}
+		return prepare(sql);
+	}) as typeof db.prepare;
+	/** Restores `prepare`; returns how many injected failures went unused. */
+	return () => {
+		db.prepare = prepare;
+		return fail;
+	};
+}
+
+const monitorMessages = (w: Worker) =>
+	lines(w)
+		.filter((l) => l.event === "monitor")
+		.map((l) => (l.detail as { message: string }).message);
+
+const transitions = (w: Worker) =>
+	lines(w).filter((l) => l.event !== "monitor");
+/** Every window ts, so a sample held twice or not at all shows. */
+const windowTs = (w: Worker) =>
+	windows(w.db)
+		.flatMap((x) => x.sampleTs)
+		.sort((x, y) => x - y);
+
 describe("createMemoryMonitor — long suspension, thinning, worker restart", () => {
 	it("rebuilds the same trend fits and findings as an uninterrupted worker", async () => {
 		const a = startWorker();
@@ -509,36 +539,6 @@ describe("createMemoryMonitor — restart after a renderer pause longer than the
 		expect(lines(b)).toEqual(lines(a));
 	});
 
-	/** Makes the next `fail` prepares of SQL starting with `prefix` throw. */
-	function failPrepare(db: Database.Database, prefix: string, fail = 1) {
-		const prepare = db.prepare.bind(db);
-		db.prepare = ((sql: string) => {
-			if (fail > 0 && sql.trimStart().startsWith(prefix)) {
-				fail -= 1;
-				throw new Error(`injected: ${prefix}`);
-			}
-			return prepare(sql);
-		}) as typeof db.prepare;
-		/** Restores `prepare`; returns how many injected failures went unused. */
-		return () => {
-			db.prepare = prepare;
-			return fail;
-		};
-	}
-
-	const monitorMessages = (w: Worker) =>
-		lines(w)
-			.filter((l) => l.event === "monitor")
-			.map((l) => (l.detail as { message: string }).message);
-
-	const transitions = (w: Worker) =>
-		lines(w).filter((l) => l.event !== "monitor");
-	/** Every window ts, so a sample held twice or not at all shows. */
-	const windowTs = (w: Worker) =>
-		windows(w.db)
-			.flatMap((x) => x.sampleTs)
-			.sort((x, y) => x - y);
-
 	/** Marker and window commit together or not at all. */
 	function expectMarkedIffWindowed(w: Worker, lateTs: number): void {
 		const row = w.db
@@ -808,5 +808,110 @@ describe("createMemoryMonitor — restart after a renderer pause longer than the
 			expect.stringMatching(/late sample not merged: disk full/),
 			expect.stringMatching(/rule state not saved: disk full/),
 		]);
+	});
+});
+
+describe("createMemoryMonitor — boot fallback before thinning", () => {
+	const LATE = 234; // 117 min: inside the closed window [110, 120) min
+	const LATE_TS = T0 + LATE * S;
+	const CAPTURED = 300; // samples delivered before the late one
+
+	/** The late sample, its main heap far below every window minimum. */
+	function lowHeapObs(): ObservationInput {
+		const s = sampleAt(LATE * S);
+		return {
+			...sampleObs(LATE_TS, LATE * S),
+			payload: { ...s, main: { ...s.main, heapUsed: 1_000_000 } },
+		};
+	}
+
+	const rawCount = (w: Worker) =>
+		(
+			w.db
+				.prepare(
+					"SELECT COUNT(*) AS n FROM observations WHERE kind = 'app.memory' AND app_run_id = ?",
+				)
+				.get(RUN) as { n: number }
+		).n;
+	const lateMin = (w: Worker) =>
+		windows(w.db).find((x) => x.sampleTs.includes(LATE_TS))?.main.heapUsedMin;
+	const minima = (w: Worker) =>
+		windows(w.db).map((x) => [x.tsStart, x.main.heapUsedMin]);
+
+	it("stores the windows a fallback boot reconciled before thinning drops their raw source", async () => {
+		const events = sequence().filter((o) => o.eventTs !== LATE_TS);
+		const a = startWorker();
+		const b0 = startWorker();
+		for (const obs of events.slice(0, CAPTURED - 1)) {
+			deliver(a, obs);
+			deliver(b0, obs);
+		}
+		deliver(a, lowHeapObs());
+		b0.db.transaction(() => insertObservation(b0.db, lowHeapObs()))();
+		const restore = failPrepare(b0.db, "INSERT INTO meta");
+		const b1 = startWorker(b0);
+		expect(restore()).toBe(0);
+		expect(monitorMessages(b1)).toContain(
+			"boot windows not saved: injected: INSERT INTO meta",
+		);
+
+		// Capture continues without a restart, through suspend and resume.
+		const resumeAt = events.findIndex((o) => o.kind === "app.memory.resume");
+		for (const obs of events.slice(CAPTURED - 1, resumeAt + 1)) {
+			deliver(a, obs);
+			deliver(b1, obs);
+		}
+		for (const w of [a, b1]) {
+			w.clock.now = RESUME_TS;
+			w.monitor.hourly();
+		}
+		expect(rawCount(b1)).toBe(rawCount(a));
+		expect(windows(b1.db).some((x) => x.sampleTs.includes(LATE_TS))).toBe(true);
+		for (const obs of events.slice(resumeAt + 1)) {
+			deliver(a, obs);
+			deliver(b1, obs);
+		}
+		const b = startWorker(b1);
+		const extraAwake = (AWAKE_BEFORE + AWAKE_AFTER) * S;
+		const extra = sampleObs(RESUME_TS + AWAKE_AFTER * S, extraAwake);
+		deliver(a, extra);
+		deliver(b, extra);
+		await flush();
+
+		expect(lateMin(a)).toBe(1_000_000);
+		expect(lateMin(b)).toBe(1_000_000);
+		expect(windowTs(b)).toEqual(windowTs(a));
+		expect(minima(b)).toEqual(minima(a));
+		expect(
+			fitTrend(trendInputs(windows(b.db), extraAwake, "mainHeap")),
+		).toEqual(fitTrend(trendInputs(windows(a.db), extraAwake, "mainHeap")));
+		expect(listFindings(b.db, RUN)).toEqual(listFindings(a.db, RUN));
+	});
+
+	it("defers thinning while boot windows are unsaved, then rebuilds and thins", () => {
+		const w0 = startWorker();
+		for (const obs of sequence().slice(0, CAPTURED)) {
+			if (obs.eventTs !== LATE_TS) deliver(w0, obs);
+		}
+		w0.db.transaction(() => insertObservation(w0.db, lowHeapObs()))();
+		w0.db.exec(
+			"CREATE TRIGGER meta_fail BEFORE INSERT ON meta BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+		);
+		const w = startWorker(w0);
+		expect(monitorMessages(w)).toContain("boot windows not saved: disk full");
+		const raw = rawCount(w);
+		w.clock.now = T0 + 30 * HOUR;
+		w.monitor.hourly();
+		w.monitor.hourly();
+		expect(rawCount(w)).toBe(raw);
+		expect(windowTs(w)).not.toContain(LATE_TS);
+		expect(
+			monitorMessages(w).filter((m) => m.startsWith("thinning deferred")),
+		).toEqual(["thinning deferred: memory windows not saved"]);
+
+		w0.db.exec("DROP TRIGGER meta_fail");
+		w.monitor.hourly();
+		expect(lateMin(w)).toBe(1_000_000);
+		expect(rawCount(w)).toBe(0);
 	});
 });

@@ -203,6 +203,8 @@ export function createMemoryMonitor(deps: {
 	let engine = createRuleEngine({ appRunId: "" });
 	let ended = new Set<string>();
 	let dirty = false;
+	/** The last boot kept reconciled windows in memory only (see loadOpenRun). */
+	let bootUnsaved = false;
 	let lastStatus: string | null = null;
 	/** `worker` monitor lines already written, keyed by run and message. */
 	const workerLines = new Set<string>();
@@ -325,6 +327,7 @@ export function createMemoryMonitor(deps: {
 	/**
 	 * Stores a window. One holding an unmarked sample commits with the marker,
 	 * or not at all: the monitor then goes dirty and rebuilds from the DB.
+	 * Skipped during a fallback boot, which leaves the monitor dirty instead.
 	 */
 	function persistWindow(run: RunState, w: AppMemoryWindow): void {
 		if (!run.persist) return;
@@ -688,8 +691,9 @@ export function createMemoryMonitor(deps: {
 	 * Loads the open run with its stored rule state. Samples boot applies that
 	 * a stored checkpoint may lack commit with their `rebuildFrom` marker, so a
 	 * failed engine rebuild cannot leave them in a window that checkpoint
-	 * lacks. If that transaction fails, boot's windows stay in memory and the
-	 * samples stay unmarked (see persistWindow).
+	 * lacks. If that transaction fails, boot's windows stay in memory, the
+	 * samples stay unmarked (see persistWindow) and the monitor stays dirty, so
+	 * the next sample or hourly pass retries the reconciliation.
 	 */
 	function loadOpenRun(
 		runId: string,
@@ -723,6 +727,7 @@ export function createMemoryMonitor(deps: {
 			})();
 		} catch (e) {
 			workerLine(runId, `boot windows not saved: ${errorText(e)}`);
+			bootUnsaved = true;
 			const run = withState(loadRun(runId, firstTs, skipTs, false));
 			if (unmarked(run)) run.unmarkedFrom = run.unappliedFrom;
 			return run;
@@ -825,6 +830,7 @@ export function createMemoryMonitor(deps: {
 	}
 
 	function rebuild(skipTs: number | null): void {
+		bootUnsaved = false;
 		current = null;
 		seeded = [];
 		engine = createRuleEngine({ appRunId: "" });
@@ -862,7 +868,7 @@ export function createMemoryMonitor(deps: {
 			finalizeEnded(r.appRunId, r.firstTs, endTs);
 		}
 		dropEndedCheckpoints(current?.id ?? null);
-		dirty = false;
+		dirty = bootUnsaved;
 		postStatus();
 	}
 
@@ -1051,8 +1057,23 @@ export function createMemoryMonitor(deps: {
 				throw e;
 			}
 		},
+		/** Thins raw samples, never while a window may exist only in memory. */
 		hourly(): void {
 			if (deps.readOnly) return;
+			if (dirty) {
+				try {
+					rebuild(null);
+				} catch {
+					dirty = true;
+				}
+			}
+			if (dirty) {
+				workerLine(
+					current?.id ?? "",
+					"thinning deferred: memory windows not saved",
+				);
+				return;
+			}
 			const result = thinMemory(db, deps.now(), carryAt);
 			if (result.failed > 0) {
 				monitorLine(current?.id ?? "", {
