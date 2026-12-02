@@ -285,6 +285,7 @@ describe("buildTerminalTable", () => {
 			releasedEst: { renderer: 10 * MB, main: null },
 			total: 0,
 			share: null,
+			deltaRun: null,
 		});
 		// Exited but still held: counted.
 		expect(by("c")).toMatchObject({ state: "exited", held: true });
@@ -305,8 +306,19 @@ describe("buildTerminalTable", () => {
 		// main mirror still held.
 		const table = buildTerminalTable(
 			[
-				row({ side: "renderer", held: false, estLast: 9_600_000, rows: 800 }),
-				row({ side: "main", estLast: 3_840_000, rows: 320 }),
+				row({
+					side: "renderer",
+					held: false,
+					estLast: 9_600_000,
+					rows: 800,
+					deltaRun: 9_600_000,
+				}),
+				row({
+					side: "main",
+					estLast: 3_840_000,
+					rows: 320,
+					deltaRun: 3_840_000,
+				}),
 			],
 			{},
 			workspaces,
@@ -330,5 +342,7 @@ describe("buildTerminalTable", () => {
 			total: 3_840_000,
 		});
 		expect(table[0].total).toBeLessThanOrEqual(all.total);
+		expect(table[0].deltaRun).toBe(3_840_000);
+		expect(table[0].deltaRun).toBeLessThanOrEqual(all.deltaRun ?? 0);
 	});
 });

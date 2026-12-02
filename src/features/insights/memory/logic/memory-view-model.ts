@@ -102,7 +102,8 @@ export interface TerminalTableRow {
 	releasedEst: { renderer: number | null; main: number | null };
 	total: number;
 	share: number | null;
-	deltaRun: number;
+	/** Held sides' change this run; null when the row holds nothing. */
+	deltaRun: number | null;
 }
 
 const STATE_RANK = { orphan: 2, live: 1, exited: 0 } as const;
@@ -137,7 +138,7 @@ export function buildTerminalTable(
 				releasedEst: { renderer: null, main: null },
 				total: 0,
 				share: null,
-				deltaRun: 0,
+				deltaRun: null,
 			};
 			merged.set(r.sessionId, row);
 		}
@@ -152,10 +153,10 @@ export function buildTerminalTable(
 			else row.mainEst = r.estLast;
 			row.total += r.estLast;
 			row.rows = Math.max(row.rows, r.rows);
+			row.deltaRun = (row.deltaRun ?? 0) + r.deltaRun;
 		} else {
 			row.releasedEst[r.side] = r.estLast;
 		}
-		row.deltaRun += r.deltaRun;
 		if (row.state && STATE_RANK[r.state] > STATE_RANK[row.state]) {
 			row.state = r.state;
 		}
