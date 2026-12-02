@@ -159,6 +159,41 @@ describe("useMemoryViewData", () => {
 		await waitFor(() => expect(result.current.status).toBe("error"));
 	});
 
+	it("a failed findings read is unavailable, not an empty list", async () => {
+		memory.findings.mockResolvedValue({ ok: false, reason: "query-failed" });
+		const { result } = renderHook(() => useMemoryViewData());
+		await waitFor(() => expect(result.current.status).toBe("live"));
+		expect(result.current.findingsAvailable).toBe(false);
+		expect(result.current.findings).toEqual([]);
+	});
+
+	it("keeps the run's known findings when a later findings read fails", async () => {
+		const { result } = renderHook(() => useMemoryViewData());
+		await waitFor(() => expect(result.current.status).toBe("live"));
+		expect(result.current.findingsAvailable).toBe(true);
+		expect(result.current.findings).toEqual([finding]);
+		memory.findings.mockResolvedValue({ ok: false, reason: "busy" });
+		act(() => result.current.setRange("1h"));
+		await waitFor(() => expect(result.current.findingsAvailable).toBe(false));
+		expect(result.current.findings).toEqual([finding]);
+		// Another run's findings are not this run's.
+		act(() => result.current.setRunId("r1"));
+		await waitFor(() => expect(result.current.runId).toBe("r1"));
+		expect(result.current.findings).toEqual([]);
+		expect(result.current.findingsAvailable).toBe(false);
+	});
+
+	it("a failed typical read is unavailable, unlike a run with no baseline", async () => {
+		const { result } = renderHook(() => useMemoryViewData());
+		await waitFor(() => expect(result.current.status).toBe("live"));
+		expect(result.current.typicalAvailable).toBe(true);
+		memory.typical.mockResolvedValue({ ok: false, reason: "query-failed" });
+		act(() => result.current.setRange("1h"));
+		await waitFor(() => expect(result.current.typicalAvailable).toBe(false));
+		expect(result.current.typical).toEqual([]);
+		expect(result.current.status).toBe("live");
+	});
+
 	it("no samples for the current run but earlier runs yields empty with runs", async () => {
 		memory.series.mockResolvedValue({
 			ok: true,

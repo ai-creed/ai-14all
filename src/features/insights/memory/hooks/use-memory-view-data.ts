@@ -22,7 +22,9 @@ interface Loaded {
 	points: InsightsMemoryPoint[];
 	terminals: InsightsMemoryTerminalRow[];
 	findings: InsightsMemoryFinding[];
+	findingsAvailable: boolean;
 	typical: MemoryTypicalEntry[];
+	typicalAvailable: boolean;
 	baselineBytes: number;
 	runGrowth: RunGrowth;
 }
@@ -38,7 +40,9 @@ const INITIAL: Loaded = {
 	points: [],
 	terminals: [],
 	findings: [],
+	findingsAvailable: true,
 	typical: [],
+	typicalAvailable: true,
 	baselineBytes: 0,
 	runGrowth: NO_GROWTH,
 };
@@ -53,7 +57,14 @@ export interface MemoryViewData {
 	points: InsightsMemoryPoint[];
 	terminals: InsightsMemoryTerminalRow[];
 	findings: InsightsMemoryFinding[];
+	/**
+	 * False when the last findings read failed: `findings` then holds the
+	 * run's last known list (or none), never a claim that checks pass.
+	 */
+	findingsAvailable: boolean;
 	typical: MemoryTypicalEntry[];
+	/** False when the typical read failed, unlike a run with no baseline yet. */
+	typicalAvailable: boolean;
 	/** Reference line for an empty Electron app, from the series read (0 until loaded). */
 	baselineBytes: number;
 	/** First-to-latest growth over the whole selected run, whatever the range. */
@@ -121,17 +132,23 @@ export function useMemoryViewData(): MemoryViewData {
 					setLoaded((prev) => ({ ...prev, status: "error", runs, runId }));
 					return;
 				}
-				setLoaded({
+				setLoaded((prev) => ({
 					status: series.data.points.length === 0 ? "empty" : "ready",
 					runs,
 					runId,
 					points: series.data.points,
 					terminals: series.data.terminals,
-					findings: findings.ok ? findings.data : [],
+					findings: findings.ok
+						? findings.data
+						: prev.runId === runId
+							? prev.findings
+							: [],
+					findingsAvailable: findings.ok,
 					typical: typical.ok ? typical.data : [],
+					typicalAvailable: typical.ok,
 					baselineBytes: series.data.baselineBytes,
 					runGrowth: series.data.runGrowth,
-				});
+				}));
 			} catch {
 				if (!cancelled) setLoaded((prev) => ({ ...prev, status: "error" }));
 			}
@@ -176,7 +193,9 @@ export function useMemoryViewData(): MemoryViewData {
 		points: loaded.points,
 		terminals: loaded.terminals,
 		findings: loaded.findings,
+		findingsAvailable: loaded.findingsAvailable,
 		typical: loaded.typical,
+		typicalAvailable: loaded.typicalAvailable,
 		baselineBytes: loaded.baselineBytes,
 		runGrowth: loaded.runGrowth,
 		ack,
