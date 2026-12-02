@@ -524,7 +524,9 @@ Must pass the ai-14all-ux-design conformance checklist in dark, light, warm and 
      sample's ts as `rebuildFrom` with the checkpoints in the same transaction as its window merge,
      and clears it once the rebuild is saved. If that transaction fails, neither commits and the
      merge is not applied in memory: one `monitor` line is logged and the next apply rebuilds from
-     the database, where boot finds the sample in no window and applies it once. Replaying from an
+     the database, where boot finds the sample in no window and applies it once. Boot's own merge of
+     such samples into stored windows commits with the marker in the same way; if that fails, the
+     merge stays in memory and the next boot finds the samples unapplied again. Replaying from an
      older checkpoint is exact, only longer (at most about 2 h of samples).
    - **Late samples.** A late sample inside the last 60 min rebuilds rule state from the newest
      checkpoint before it (the anchor at worst), then evaluates the newest sample live, so a late
