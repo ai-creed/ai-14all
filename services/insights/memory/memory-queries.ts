@@ -11,6 +11,7 @@ import {
 	type SeriesKey,
 	type TerminalAgg,
 } from "./memory-payloads.js";
+import { memoryRewrites } from "./memory-revision.js";
 import type { Finding } from "./rule-engine.js";
 import { createRunTracker, runEndsFor, type RunEvent } from "./run-tracker.js";
 import { seriesValue, terminalObservations } from "./thinning.js";
@@ -225,7 +226,7 @@ interface RunSummaryScan {
 type TypicalWindow = RunWindows["windows"][number];
 
 interface CachedRun {
-	/** Row count and ts span of the run's memory rows when this entry was built. */
+	/** Row count, ts span and rewrite count of the run's memory rows when this entry was built. */
 	key: string;
 	summary: RunSummaryScan;
 	windows: TypicalWindow[] | null;
@@ -233,8 +234,9 @@ interface CachedRun {
 
 /**
  * Worker-lifetime cache of per-run summaries, keyed by run and invalidated
- * when the run's memory rows change (count or ts span). A summary is a pure
- * function of the run's own rows, so an ended run is read once.
+ * when the run's memory rows change: count, ts span, or an in-place payload
+ * rewrite (`memoryRewrites`). A summary is a pure function of the run's own
+ * rows, so an ended run is read once.
  */
 const runCache = new WeakMap<Database.Database, Map<string, CachedRun>>();
 
@@ -346,7 +348,7 @@ function cachedRuns(db: Database.Database): CachedRun[] {
 	const out: CachedRun[] = [];
 	for (const k of keys) {
 		live.add(k.appRunId);
-		const key = `${k.n}:${k.minTs}:${k.maxTs}`;
+		const key = `${k.n}:${k.minTs}:${k.maxTs}:${memoryRewrites(db, k.appRunId)}`;
 		let entry = cache.get(k.appRunId);
 		if (!entry || entry.key !== key) {
 			entry = {

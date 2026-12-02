@@ -11,6 +11,7 @@ import {
 	memorySeries,
 	memoryTypical,
 } from "../../../../services/insights/memory/memory-queries.js";
+import { noteMemoryRewrite } from "../../../../services/insights/memory/memory-revision.js";
 import type { Finding } from "../../../../services/insights/memory/rule-engine.js";
 import { thinMemory } from "../../../../services/insights/memory/thinning.js";
 import { insertObservation } from "../../../../services/insights/store/observations.js";
@@ -547,6 +548,56 @@ describe("memoryRuns summary cache", () => {
 			],
 		});
 		expect(memoryRuns(db, NOW)[0]?.peakTotal).toBe(500_000_000);
+	});
+
+	it("refreshes a cached peak when a late sample is thinned into an existing bucket", () => {
+		sample(RUN, B0 + 1_000);
+		sample(RUN, B0 + 61_000);
+		thinMemory(db, NOW, () => new Map());
+		sample(RUN, NOW - 60_000);
+		expect(memoryRuns(db, NOW)[0]?.peakTotal).toBe(450_000_000);
+
+		sample(RUN, B0 + 31_000, privateBytes(2 * GB));
+		thinMemory(db, NOW, () => new Map());
+
+		const peak = Math.max(
+			...memorySeries(db, RUN, "run", NOW).points.map(
+				(p) => p.totalMax ?? p.total,
+			),
+		);
+		expect(peak).toBe(2 * GB + 300_000_000);
+		expect(memoryRuns(db, NOW)[0]?.peakTotal).toBe(peak);
+	});
+
+	it("refreshes cached typical windows when a stored window is rewritten", () => {
+		const prior = (n: number) => {
+			const id = `prior-${n}`;
+			const start = NOW - (10 - n) * 2 * HOUR;
+			sample(id, start);
+			for (let k = 0; k < 6; k++) {
+				insert(
+					"app.memory.window",
+					id,
+					start + (k + 1) * 600_000,
+					windowRow(k * 600_000, n * GB),
+				);
+			}
+			marker("run-end", id, start + HOUR);
+		};
+		for (const n of [1, 2, 3]) prior(n);
+		expect(memoryTypical(db, "other", [0])[0]).toMatchObject({
+			p75: 2.5 * GB,
+		});
+
+		db.prepare(
+			`UPDATE observations SET payload = json_set(payload, '$.ruleTotalMean', ?)
+			WHERE kind = 'app.memory.window' AND app_run_id = 'prior-3'`,
+		).run(5 * GB);
+		noteMemoryRewrite(db, "prior-3");
+
+		expect(memoryTypical(db, "other", [0])[0]).toMatchObject({
+			p75: 3.5 * GB,
+		});
 	});
 
 	it("never serves one database's summary for another's run", () => {
