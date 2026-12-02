@@ -243,6 +243,50 @@ describe("memorySeries", () => {
 		expect(memorySeries(db, RUN, "24h", NOW).runGrowth).toEqual(expected);
 	});
 
+	describe("run-wide growth across thinning", () => {
+		const held = (rowsHeld: number, privateBytes: number) => ({
+			main: { ...sampleFixture().main, privateBytes },
+			mainMirrors: [mirrorRecord({ rowsHeld })],
+		});
+
+		it("is the same before and after its endpoints are thinned", () => {
+			sample(RUN, B0 - BUCKET + 1_000, held(100, 150_000_000));
+			sample(RUN, B0 - BUCKET + 31_000, held(200, 200_000_000));
+			sample(RUN, B0 + 1_000, held(500, 250_000_000));
+			sample(RUN, B0 + 31_000, held(600, 300_000_000));
+			const before = memorySeries(db, RUN, "run", NOW).runGrowth;
+			expect(before.terminals).toBe(500 * 80 * 12);
+			expect(before.notAttributed).toBe(150_000_000 - 500 * 80 * 12);
+			thinMemory(db, NOW, () => new Map());
+			const after = memorySeries(db, RUN, "run", NOW);
+			expect(after.points.every((p) => p.aggregated)).toBe(true);
+			expect(after.runGrowth).toEqual(before);
+		});
+
+		it("reports a run wholly inside one aggregate as its within-bucket change", () => {
+			sample(RUN, B0 + 1_000, held(100, 150_000_000));
+			sample(RUN, B0 + 31_000, held(300, 200_000_000));
+			const before = memorySeries(db, RUN, "run", NOW).runGrowth;
+			thinMemory(db, NOW, () => new Map());
+			const after = memorySeries(db, RUN, "run", NOW);
+			expect(after.points).toHaveLength(1);
+			expect(after.runGrowth.terminals).toBe(200 * 80 * 12);
+			expect(after.runGrowth).toEqual(before);
+		});
+
+		it("joins an aggregate first endpoint to a raw last endpoint", () => {
+			sample(RUN, B0 + 1_000, held(100, 150_000_000));
+			sample(RUN, B0 + 31_000, held(300, 200_000_000));
+			sample(RUN, NOW - 60_000, held(700, 400_000_000));
+			const before = memorySeries(db, RUN, "run", NOW).runGrowth;
+			expect(before.terminals).toBe(600 * 80 * 12);
+			thinMemory(db, NOW, () => new Map());
+			const after = memorySeries(db, RUN, "run", NOW);
+			expect(after.points.map((p) => p.aggregated)).toEqual([true, false]);
+			expect(after.runGrowth).toEqual(before);
+		});
+	});
+
 	it("anchors an open run's short ranges to now", () => {
 		sample(RUN, NOW - 3 * DAY);
 		expect(memorySeries(db, RUN, "1h", NOW).points).toEqual([]);

@@ -652,8 +652,8 @@ export function memorySeries(
 			? rawPoint(e.ts, scan.awakeAt(e.ts), e.sample, e.totals)
 			: aggPoint(e.agg, scan.awakeAt(e.ts));
 	const points = scan.entries.filter(inRange).map(toPoint);
-	const runFirst = scan.entries[0] && toPoint(scan.entries[0]);
-	const runLast = scan.entries.at(-1) && toPoint(scan.entries.at(-1)!);
+	const runFirst = scan.entries[0] && endpoint(scan.entries[0], "first");
+	const runLast = scan.entries.at(-1) && endpoint(scan.entries.at(-1)!, "last");
 	return {
 		points,
 		terminals: terminalRows(db, scan, inRange),
@@ -663,6 +663,18 @@ export function memorySeries(
 			notAttributed:
 				(runLast?.notAttributed ?? 0) - (runFirst?.notAttributed ?? 0),
 		},
+	};
+}
+
+/** An entry's first or last sample totals; an aggregate's mean would drift on thinning. */
+function endpoint(
+	e: Entry,
+	end: "first" | "last",
+): { terminalsEst: number; notAttributed: number } {
+	if (e.kind === "raw") return e.totals;
+	return {
+		terminalsEst: e.agg.totals.terminalsEst[end],
+		notAttributed: e.agg.totals.notAttributed[end],
 	};
 }
 
