@@ -51,7 +51,12 @@ function emptyMemoryResult(query: Extract<InsightsQuery, { name: string }>) {
 		case "memoryFindings":
 			return [];
 		case "memorySeries":
-			return { points: [], terminals: [], baselineBytes: EMPTY_BASELINE_BYTES };
+			return {
+				points: [],
+				terminals: [],
+				baselineBytes: EMPTY_BASELINE_BYTES,
+				runGrowth: { terminals: 0, notAttributed: 0 },
+			};
 		case "memoryTypical":
 			return query.hours.map(() => null);
 		default:
