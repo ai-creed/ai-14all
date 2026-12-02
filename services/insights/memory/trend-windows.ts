@@ -172,6 +172,18 @@ export function lateSampleWindow(
 	return buildWindow(index, [input], true);
 }
 
+/**
+ * The windows already closed when the sample at `ts` was evaluated. A window
+ * closes on the sample after its last one (or on suspend), so a window whose
+ * last sample is `ts` itself was still in progress then.
+ */
+export function windowsClosedBefore(
+	windows: AppMemoryWindow[],
+	ts: number,
+): AppMemoryWindow[] {
+	return windows.filter((w) => w.tsEnd < ts);
+}
+
 export function fitTrend(
 	points: Array<{ xHours: number; yMB: number }>,
 ): { slopeMBPerH: number; r2: number; n: number } | null {

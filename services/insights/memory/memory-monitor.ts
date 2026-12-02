@@ -41,6 +41,7 @@ import {
 	createWindowAccumulator,
 	lateSampleWindow,
 	mergeLateSample,
+	windowsClosedBefore,
 	type WindowInput,
 } from "./trend-windows.js";
 
@@ -257,7 +258,8 @@ export function createMemoryMonitor(deps: {
 			gap,
 			sample: s.sample,
 			totals,
-			windows: run.windows,
+			// Replay must not see windows that closed after this sample.
+			windows: windowsClosedBefore(run.windows, s.ts),
 			nowAwakeMs: awakeMs,
 			typical: typicalFor(run, awakeMs),
 		});
