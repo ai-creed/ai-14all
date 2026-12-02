@@ -133,6 +133,27 @@ interface OpenEntry {
 	falseTimer: FalseTimer | null;
 }
 
+/**
+ * Every streak and open-finding false timer, as plain JSON, as of the last
+ * applied sample (`asOfTs`, null before the first). Restoring it and applying
+ * the samples after `asOfTs` rebuilds the state an uninterrupted engine holds,
+ * however long a renderer pause has held a streak or timer.
+ */
+export interface EngineStateSnapshot {
+	asOfTs: number | null;
+	streaks: Streak[];
+	falseTimers: Array<FalseTimer & { key: RuleKey }>;
+	context: TransitionContext;
+}
+
+function ruleKeyOf(finding: Finding): RuleKey {
+	return {
+		rule: finding.rule,
+		process: finding.process,
+		subject: finding.subject,
+	};
+}
+
 export function createRuleEngine(deps: {
 	appRunId: string;
 	rules?: typeof MEMORY_RULES;
@@ -142,6 +163,7 @@ export function createRuleEngine(deps: {
 	let streaks = new Map<string, Streak>();
 	let openByKey = new Map<string, OpenEntry>();
 	let lastContext: TransitionContext = EMPTY_CONTEXT;
+	let asOfTs: number | null = null;
 
 	function holdReached(streak: Streak): boolean {
 		switch (streak.key.rule) {
@@ -195,6 +217,7 @@ export function createRuleEngine(deps: {
 
 	function apply(input: EngineSampleInput, emit: boolean): Transition[] {
 		const { ts, gap } = input;
+		asOfTs = ts;
 		lastContext = contextOf(input);
 		if (gap) {
 			streaks = new Map();
@@ -292,16 +315,56 @@ export function createRuleEngine(deps: {
 			}
 			return null;
 		},
-		restore(open: Finding[], recent: EngineSampleInput[]): void {
+		/** Applies a sample silently: state moves, nothing opens or resolves. */
+		replay(input: EngineSampleInput): void {
+			apply(input, false);
+		},
+		snapshot(): EngineStateSnapshot {
+			const falseTimers: EngineStateSnapshot["falseTimers"] = [];
+			for (const { finding, falseTimer } of openByKey.values()) {
+				if (falseTimer)
+					falseTimers.push({ key: ruleKeyOf(finding), ...falseTimer });
+			}
+			return {
+				asOfTs,
+				streaks: [...streaks.values()].map((s) => ({
+					...s,
+					key: { ...s.key },
+				})),
+				falseTimers,
+				context: { ...lastContext },
+			};
+		},
+		/**
+		 * Rebuilds state from the open findings, then `from` (state as of its
+		 * `asOfTs`) when given, then `recent` (samples after it) replayed silently.
+		 */
+		restore(
+			open: Finding[],
+			recent: EngineSampleInput[],
+			from: EngineStateSnapshot | null = null,
+		): void {
 			streaks = new Map();
 			openByKey = new Map();
-			lastContext = EMPTY_CONTEXT;
+			lastContext = from ? { ...from.context } : EMPTY_CONTEXT;
+			asOfTs = from?.asOfTs ?? null;
 			for (const finding of open) {
 				if (finding.state !== "open") continue;
 				openByKey.set(keyString(finding), {
 					finding: { ...finding },
 					falseTimer: null,
 				});
+			}
+			for (const { key, ms, lastTs } of from?.falseTimers ?? []) {
+				const entry = openByKey.get(keyString(key));
+				if (entry) entry.falseTimer = { ms, lastTs };
+			}
+			for (const streak of from?.streaks ?? []) {
+				const key = keyString(streak.key);
+				// A finding opened after the snapshot was taken owns its key now.
+				if (!openByKey.has(key)) {
+					streaks.set(key, { ...streak, key: { ...streak.key } });
+				}
 			}
 			for (const input of recent) apply(input, false);
 		},

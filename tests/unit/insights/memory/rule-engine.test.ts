@@ -7,7 +7,11 @@ import {
 	type Transition,
 } from "../../../../services/insights/memory/rule-engine.js";
 import type { SampleTotals } from "../../../../services/insights/memory/totals.js";
-import { mirrorRecord, sampleFixture } from "./fixtures.js";
+import {
+	mirrorRecord,
+	rendererPartFixture,
+	sampleFixture,
+} from "./fixtures.js";
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -62,6 +66,19 @@ function input(ts: number, opts: InputOptions = {}): EngineSampleInput {
 }
 
 type Engine = ReturnType<typeof createRuleEngine>;
+
+/** Renderer registry missing `term-2`; `stale` makes the renderer check unknown. */
+function mismatchSample(stale: boolean): AppMemory {
+	return sampleFixture({
+		rendererStale: stale,
+		mainWindow: rendererPartFixture({
+			expected: [
+				{ terminalSessionId: "term-1", processSessionId: "proc-1" },
+				{ terminalSessionId: "term-2", processSessionId: "proc-2" },
+			],
+		}),
+	});
+}
 
 function feed(
 	engine: Engine,
@@ -283,6 +300,61 @@ describe("createRuleEngine", () => {
 		expect(events(engine.onSample(input(T0 + 35.5 * MIN)))).toEqual([
 			"resolved:absolute-ceiling",
 		]);
+	});
+
+	it("snapshot is null-asOf JSON before any sample and tracks the last applied ts", () => {
+		const engine = createRuleEngine({ appRunId: "run-1" });
+		expect(engine.snapshot().asOfTs).toBeNull();
+		feed(engine, T0, T0 + MIN, { ceiling: true });
+		const snap = engine.snapshot();
+		expect(snap.asOfTs).toBe(T0 + MIN);
+		expect(JSON.parse(JSON.stringify(snap))).toEqual(snap);
+	});
+
+	it("restore from a snapshot keeps a streak paused by stale renderer samples", () => {
+		const fresh = { sample: mismatchSample(false) };
+		const stale = { sample: mismatchSample(true) };
+		const first = createRuleEngine({ appRunId: "run-1" });
+		feed(first, T0, T0 + 9 * MIN, fresh);
+		feed(first, T0 + 9.5 * MIN, T0 + 129 * MIN, stale);
+		const snap = JSON.parse(JSON.stringify(first.snapshot()));
+
+		const engine = createRuleEngine({ appRunId: "run-1" });
+		engine.restore(first.open(), [], snap);
+		const tail = (e: Engine) =>
+			feed(e, T0 + 129.5 * MIN, T0 + 130 * MIN, fresh);
+		const expected = tail(first);
+		expect(events(expected)).toEqual(["open:count-mismatch"]);
+		expect(tail(engine)).toEqual(expected);
+	});
+
+	it("restore from a snapshot keeps an open finding's false timer, then replays", () => {
+		const first = createRuleEngine({ appRunId: "run-1" });
+		feed(first, T0, T0 + 5 * MIN, { ceiling: true });
+		feed(first, T0 + 5.5 * MIN, T0 + 20 * MIN);
+		const snap = JSON.parse(JSON.stringify(first.snapshot()));
+		const recent: EngineSampleInput[] = [];
+		for (let ts = T0 + 20.5 * MIN; ts <= T0 + 35 * MIN; ts += STEP) {
+			recent.push(input(ts));
+		}
+		const engine = createRuleEngine({ appRunId: "run-1" });
+		engine.restore(first.open(), recent, snap);
+		expect(engine.snapshot().asOfTs).toBe(T0 + 35 * MIN);
+		expect(events(engine.onSample(input(T0 + 35.5 * MIN)))).toEqual([
+			"resolved:absolute-ceiling",
+		]);
+	});
+
+	it("replay applies a sample silently", () => {
+		const engine = createRuleEngine({ appRunId: "run-1" });
+		for (let ts = T0; ts <= T0 + 5 * MIN; ts += STEP) {
+			engine.replay(input(ts, { ceiling: true }));
+		}
+		expect(engine.open()).toEqual([]);
+		expect(engine.snapshot().asOfTs).toBe(T0 + 5 * MIN);
+		expect(
+			events(engine.onSample(input(T0 + 5.5 * MIN, { ceiling: true }))),
+		).toEqual(["open:absolute-ceiling"]);
 	});
 
 	it("onRunEnd resolves every open finding", () => {
