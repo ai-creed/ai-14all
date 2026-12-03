@@ -21,6 +21,7 @@ describe("PersistedSettingsV1Schema", () => {
 				enabled: true,
 				includeUntracked: false,
 				chipRange: "week",
+				codexLimitAlerts: true,
 				insights: { enabled: true, noticeShown: false },
 			},
 			phoneBridge: {
@@ -31,6 +32,19 @@ describe("PersistedSettingsV1Schema", () => {
 			},
 			terminalConfirm: { restart: true, close: true },
 		});
+	});
+
+	it("codexLimitAlerts patch parses bare and defaults to true when absent", () => {
+		expect(
+			SettingsPatchSchema.parse({
+				usageTelemetry: { codexLimitAlerts: false },
+			}),
+		).toEqual({ usageTelemetry: { codexLimitAlerts: false } });
+		const parsed = PersistedSettingsV1Schema.parse({
+			version: 1,
+			usageTelemetry: { enabled: false },
+		});
+		expect(parsed.usageTelemetry.codexLimitAlerts).toBe(true);
 	});
 
 	it("terminalConfirm patch stays bare: an omitted sibling is absent, not defaulted", () => {

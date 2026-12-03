@@ -7,6 +7,7 @@ describe("UsageTelemetrySettingsSchema", () => {
 			enabled: true,
 			includeUntracked: false,
 			chipRange: "week",
+			codexLimitAlerts: true,
 			insights: { enabled: true, noticeShown: false },
 		});
 	});
@@ -20,6 +21,7 @@ describe("UsageTelemetrySettingsSchema", () => {
 			enabled: true,
 			includeUntracked: false,
 			chipRange: "month",
+			codexLimitAlerts: true,
 			insights: { enabled: true, noticeShown: false },
 		});
 		expect("popoverScope" in parsed).toBe(false);

@@ -92,6 +92,7 @@ export const UsageTelemetrySettingsSchema = z.object({
 	enabled: z.boolean().default(true),
 	includeUntracked: z.boolean().default(false),
 	chipRange: z.enum(["week", "month"]).default("week"),
+	codexLimitAlerts: z.boolean().default(true),
 	insights: InsightsSettingsSchema.default({
 		enabled: true,
 		noticeShown: false,

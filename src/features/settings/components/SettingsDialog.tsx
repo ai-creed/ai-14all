@@ -220,6 +220,24 @@ export function SettingsDialog({
 							</label>
 						</div>
 
+						<div className="settings-dialog__row">
+							<label className="settings-dialog__checkbox-label">
+								<input
+									type="checkbox"
+									checked={settings.usageTelemetry.codexLimitAlerts}
+									onChange={(e) =>
+										void update({
+											usageTelemetry: {
+												...settings.usageTelemetry,
+												codexLimitAlerts: e.target.checked,
+											},
+										})
+									}
+								/>
+								Codex limit alerts
+							</label>
+						</div>
+
 						<InsightsSettingsControls />
 
 						<div className="settings-dialog__row">

@@ -22,6 +22,7 @@ const t = (over = {}) => ({
 	enabled: true,
 	includeUntracked: false,
 	chipRange: "week" as const,
+	codexLimitAlerts: true,
 	insights: { enabled: true, noticeShown: false },
 	...over,
 });

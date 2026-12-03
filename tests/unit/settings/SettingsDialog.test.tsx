@@ -69,6 +69,8 @@ describe("SettingsDialog", () => {
 				enabled: DEFAULT_PERSISTED_SETTINGS.usageTelemetry.enabled,
 				includeUntracked: true,
 				chipRange: DEFAULT_PERSISTED_SETTINGS.usageTelemetry.chipRange,
+				codexLimitAlerts:
+					DEFAULT_PERSISTED_SETTINGS.usageTelemetry.codexLimitAlerts,
 				insights: DEFAULT_PERSISTED_SETTINGS.usageTelemetry.insights,
 			},
 		});
@@ -96,6 +98,8 @@ describe("SettingsDialog", () => {
 				includeUntracked:
 					DEFAULT_PERSISTED_SETTINGS.usageTelemetry.includeUntracked,
 				chipRange: "month",
+				codexLimitAlerts:
+					DEFAULT_PERSISTED_SETTINGS.usageTelemetry.codexLimitAlerts,
 				insights: DEFAULT_PERSISTED_SETTINGS.usageTelemetry.insights,
 			},
 		});
