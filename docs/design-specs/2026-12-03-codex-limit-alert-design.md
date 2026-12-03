@@ -101,9 +101,25 @@ coalesced to ≥1.5 s, also when unchanged).
 ### Setting
 
 `usageTelemetry.codexLimitAlerts: boolean`, default `true`, checkbox in
-Settings › Usage ("Codex limit alerts"). Off = no badges, no ring (existing
-badges cleared). If usage telemetry itself is disabled no snapshots arrive, so
-no alerts.
+Settings › Usage ("Codex limit alerts").
+
+**Effective enablement** = `usageTelemetry.enabled && usageTelemetry.codexLimitAlerts`,
+read from the renderer settings context (`useSettings`). Stopping the snapshot
+stream is **not** relied on: `useUsageSnapshot`
+(`src/features/telemetry/use-usage-snapshot.ts`) keeps the last snapshot
+indefinitely and `UsageHost.setEnabled(false)` sends no invalidation, so a
+cached `resetsAtMs` would otherwise still drive the reset timer.
+
+- When effective enablement is **false**: all badges and the ring are cleared,
+  the alert state (baseline, per-window tracking, observed-limit memory) is
+  discarded, the reset timer is not scheduled, and incoming or cached snapshots
+  are ignored — no crossing, no reset badge, even when `now` passes a cached
+  `resetsAtMs`.
+- When it turns **true** again (either toggle): tracking restarts as at
+  launch — the next gauge received is a fresh baseline and creates no badge;
+  the last snapshot cached from before the disable is not used as a reading.
+- The gate lives in the pure logic (an `enabled` input / reset action), not
+  only in the badge rendering, so hidden state cannot keep transitioning.
 
 ## Visual spec (current → target)
 
@@ -127,7 +143,11 @@ No new tokens. CSS goes in `src/styles/modules/usage.css` inside
   generically, so a new top-level key passes through. Update the defaults `toEqual` test in
   `tests/unit/models/persisted-settings.test.ts`.
 - Tests: unit tests for the pure logic (every row of the behavior table,
-  supersede, baseline, unknown data, jitter), component tests for the badge
+  supersede, baseline, unknown data, jitter, and the enablement gate:
+  reach 100% while running → disable `usageTelemetry.enabled` (and separately
+  `codexLimitAlerts`) → advance the clock past `resetsAtMs` with no new
+  snapshot → assert no badges, no ring, no reset badge; re-enable → the next
+  reading is a fresh baseline with no badge), component tests for the badge
   under `tests/unit/features/telemetry/` (not `tests/unit/components/`), and an
   e2e case extending `tests/e2e/usage-telemetry.spec.ts`.
 - Conformance checklist (ux-design skill) in dark, light, warm and tui.
