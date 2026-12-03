@@ -178,6 +178,50 @@ describe("codex limit alerts", () => {
 		expect(selectRingLevel(s)).toBeNull();
 	});
 
+	it("baseline whose window already reset creates no reset badge", () => {
+		let s = run([reading(gauge(100, T - 14 * H))]);
+		s = run([tick(T)], s);
+		expect(selectCodexBadges(s)).toEqual([]);
+		expect(selectRingLevel(s)).toBeNull();
+		let w = run([reading(gauge(0, T + H, 100, T - 2 * D))]);
+		w = run([tick(T)], w);
+		expect(selectCodexBadges(w)).toEqual([]);
+		expect(selectRingLevel(w)).toBeNull();
+		const reenabled = run([
+			{ type: "setEnabled", enabled: false },
+			{ type: "setEnabled", enabled: true },
+			reading(gauge(100, T - 14 * H, 100, T - 2 * D)),
+			tick(T),
+		]);
+		expect(selectCodexBadges(reenabled)).toEqual([]);
+	});
+
+	it("later-window reading already past due creates no crossing", () => {
+		const s = run([
+			reading(gauge(50, T - 6 * H), T - 7 * H),
+			reading(gauge(85, T - H), T),
+		]);
+		expect(selectCodexBadges(s)).toEqual([]);
+		expect(selectRingLevel(s)).toBeNull();
+		const limit = run([
+			reading(gauge(50, T - 6 * H), T - 7 * H),
+			reading(gauge(100, T - H), T),
+			tick(T),
+		]);
+		expect(selectCodexBadges(limit)).toEqual([]);
+		expect(selectRingLevel(limit)).toBeNull();
+	});
+
+	it("nextResetDueMs ignores windows that already reset", () => {
+		const s = run([reading(gauge(100, T - 14 * H, 50, T + 48 * H))]);
+		expect(nextResetDueMs(s)).toBe(T + 48 * H);
+		const later = run([
+			reading(gauge(50, T - 6 * H, 0, null), T - 7 * H),
+			reading(gauge(85, T - H, 0, null), T),
+		]);
+		expect(nextResetDueMs(later)).toBeNull();
+	});
+
 	it("stale same-window reading after timer reset creates nothing", () => {
 		const resetBadge = { window: "fiveHour", kind: "reset", resetAtMs: T + H };
 		let s = run([

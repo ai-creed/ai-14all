@@ -90,12 +90,15 @@ function resetBadge(slot: WindowSlot, window: CodexWindow): CodexBadge | null {
 	return badge?.kind === "reset" ? badge : null;
 }
 
-function newTrack(r: WindowReading): WindowTrack {
+// A window whose reset is already due (e.g. a persisted reading replayed at
+// launch) starts expired: its limit and reset are stale, not worth announcing.
+function newTrack(r: WindowReading, nowMs: number): WindowTrack {
+	const due = nowMs >= r.resetsAtMs;
 	return {
 		percent: r.percent,
 		resetsAtMs: r.resetsAtMs,
-		observedLimit: r.percent >= 100,
-		expired: false,
+		observedLimit: !due && r.percent >= 100,
+		expired: due,
 	};
 }
 
@@ -103,10 +106,11 @@ function applyReading(
 	slot: WindowSlot,
 	window: CodexWindow,
 	r: WindowReading | null,
+	nowMs: number,
 ): WindowSlot {
 	if (!r) return slot;
 	const { track } = slot;
-	if (!track) return { track: newTrack(r), badge: slot.badge };
+	if (!track) return { track: newTrack(r, nowMs), badge: slot.badge };
 	const r0 = track.resetsAtMs;
 	if (Math.abs(r.resetsAtMs - r0) <= CODEX_SAME_WINDOW_TOLERANCE_MS) {
 		if (track.expired) return slot;
@@ -121,7 +125,11 @@ function applyReading(
 	}
 	if (r.resetsAtMs < r0) return slot;
 	const afterReset = track.expired ? slot.badge : resetBadge(slot, window);
-	return { track: newTrack(r), badge: crossing(afterReset, window, 0, r) };
+	const next = newTrack(r, nowMs);
+	return {
+		track: next,
+		badge: next.expired ? afterReset : crossing(afterReset, window, 0, r),
+	};
 }
 
 function applyTick(
@@ -144,7 +152,7 @@ function rebaseline(
 	r: WindowReading | null,
 	nowMs: number,
 ): WindowSlot {
-	const base = r ? newTrack(r) : track && { ...track };
+	const base = r ? newTrack(r, nowMs) : track && { ...track };
 	if (!base) return EMPTY_SLOT;
 	base.observedLimit = base.percent >= 100;
 	base.expired = false;
@@ -210,6 +218,7 @@ export function reduceCodexAlerts(
 						slot,
 						window,
 						window === "fiveHour" ? fiveHourReading : readWindow(gauge, window),
+						a.nowMs,
 					),
 				fiveHourReading,
 				a.nowMs,
