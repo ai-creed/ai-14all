@@ -4,12 +4,13 @@
 @layer app.components {
 	/* token telemetry strip */
 	/* Zero flex-basis: the strip only takes space left after the session
-	 * identity/meta, so badges clip before the title or branch shrink (a
-	 * shrink-weighted basis still nudged them into ellipsis by a subpixel).
-	 * No overflow here or the ring's -3px inset is clipped. */
+	 * identity/meta, so it never squeezes the title or branch while there is
+	 * room. Its auto min-width (min-content) is the strip's floor: range
+	 * toggle, figure and each badge's glyph + short label stay whole, and only
+	 * below that floor do identity/meta ellipsize. No overflow here or the
+	 * ring's -3px inset is clipped. */
 	.shell-chip-bar__usage {
 		flex: 1 1 0;
-		min-width: 0;
 		display: flex;
 		align-items: center;
 		justify-content: safe flex-end;
@@ -264,6 +265,8 @@
 		border: var(--shell-border-width) solid var(--panel-border);
 		border-radius: 0;
 		overflow: hidden;
+		/* overflow:hidden zeroes its auto min-width; keep the toggle whole. */
+		flex-shrink: 0;
 	}
 	.usage-range button {
 		padding: 2px 6px;
@@ -285,8 +288,11 @@
 		overflow: hidden;
 	}
 	/* Chip chart: fixed width so week (7 bars) and month (~30 bars) match. */
+	/* Decorative: gives way first and adds nothing to the strip's floor. */
 	.usage-strip .usage-chart {
-		width: 120px;
+		flex: 0 1000 120px;
+		min-width: 0;
+		contain: inline-size;
 	}
 	/* Popover chart: fill the section width. */
 	.usage-pop .usage-chart {
@@ -457,7 +463,6 @@
 	}
 	.usage-alert {
 		display: inline-flex;
-		min-width: 0;
 		white-space: nowrap;
 		border: 1px solid;
 		border-radius: 0;
@@ -489,8 +494,15 @@
 		font: inherit;
 		cursor: pointer;
 	}
+	/* Grid, not flex: minmax(0, …) tracks keep label/meta out of the badge's
+	 * min-content, the label track fills before the meta's 1fr (meta gives way
+	 * first), and the glyph's auto track never shrinks. Floor: glyph plus ~3ch
+	 * of ellipsized label. */
 	.usage-alert__body {
-		min-width: 0;
+		display: inline-grid;
+		grid-auto-flow: column;
+		grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr);
+		min-width: calc(18px + 1em + 4ch);
 		overflow: hidden;
 	}
 	.usage-alert__action {
@@ -502,6 +514,9 @@
 		background: var(--secondary);
 	}
 	.usage-alert__label {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		font-weight: 600;
 	}
 	.usage-alert__meta {
