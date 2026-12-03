@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Codex limit alert — usage-strip badge + flash (v6)</title>
+<style>
+/* ============================================================
+   Token blocks mirrored BYTE-VERBATIM from src/styles/tokens.css
+   (master @ c4595cbe, lines 10–333, 2026-12-03): :root (dark) plus
+   [data-theme=light|warm|tui]. Usage-strip rules adapted from
+   src/styles/modules/usage.css. No new tokens.
+   ============================================================ */
+:root {
+	/* Sharp, square corners across all themes (docs/superpowers/specs/
+	 * 2026-06-23-tui-traits-to-all-themes-design.md §3.1). light/warm inherit
+	 * this; tui already declares 0. Zeros every border-radius: var(--radius*)
+	 * and rounded-sm/md/lg utility. Pills (rounded-full/999px) and dots (50%)
+	 * are deliberate shapes and keep their radius. */
+	--radius: 0rem;
+	--background: oklch(0.129 0.042 264.695);
+	--foreground: oklch(0.984 0.003 247.858);
+	--card: oklch(0.208 0.042 265.755);
+	--card-foreground: oklch(0.984 0.003 247.858);
+	--popover: oklch(0.208 0.042 265.755);
+	--popover-foreground: oklch(0.984 0.003 247.858);
+	--primary: oklch(0.929 0.013 255.508);
+	--primary-foreground: oklch(0.208 0.042 265.755);
+	--secondary: oklch(0.279 0.041 260.031);
+	--secondary-foreground: oklch(0.984 0.003 247.858);
+	--muted: oklch(0.279 0.041 260.031);
+	--muted-foreground: oklch(0.704 0.04 256.788);
+	--accent: oklch(0.279 0.041 260.031);
+	--accent-foreground: oklch(0.984 0.003 247.858);
+	--destructive: oklch(0.704 0.191 22.216);
+	--border: oklch(1 0 0 / 10%);
+	--input: oklch(1 0 0 / 15%);
+	--ring: oklch(0.551 0.027 264.364);
+
+	/* ---- legacy bridge: existing shell.css names -> shadcn tokens ---- */
+	--app-bg: var(--background);
+	--panel-bg: var(--card);
+	--panel-bg-elevated: var(--popover);
+	--panel-border: var(--border);
+	--panel-border-strong: var(--ring);
+	--text-primary: var(--foreground);
+	--text-secondary: var(--muted-foreground);
+	--text-muted: var(--muted-foreground);
+	--accent-strong: var(--secondary);
+	--warning: oklch(0.828 0.122 75);
+	--info: oklch(0.72 0.13 235);
+	--success: oklch(0.72 0.15 155);
+	--danger: var(--destructive);
+	--ready: oklch(0.72 0.1 220);
+	--accent: var(--primary);
+
+	--radius-sm: max(0px, calc(var(--radius) - 4px));
+	--radius-md: max(0px, calc(var(--radius) - 3px));
+	--radius-lg: max(0px, calc(var(--radius) - 2px));
+	--space-1: 4px;
+	--space-2: 8px;
+	--space-3: 12px;
+	--space-4: 16px;
+	--space-5: 20px;
+	--space-6: 24px;
+
+	/* Chrome border + pane separator + provider identity tokens. Defaults
+	 * live here WITH their per-theme overrides (spec §4.1: a custom property
+	 * overridden by any theme is a theme token). */
+	--shell-border-width: 1px;
+	--pane-border-sessions: var(--panel-border);
+	--pane-border-session-info: var(--panel-border);
+	--pane-border-terminal: var(--panel-border);
+	--pane-border-review: var(--panel-border);
+	/* Inline comment-thread textarea surface (review module, slice 6):
+	 * tokenized out of shell.css's `[data-theme="light"] .shell-inline-thread__
+	 * textarea` rule — a real per-theme color swap (dark/warm/tui write on the
+	 * app background; light instead uses the elevated popover surface for
+	 * contrast against its flat-white body), which spec §4.2 reserves for
+	 * tokens.css rather than a module's [data-theme] block. */
+	--inline-thread-textarea-bg: var(--app-bg);
+	--sha-color: #a78bfa;
+	--provider-claude: #d97706;
+	--provider-codex: #2563eb;
+	--provider-ezio: #d6519e;
+	--provider-cursor: #0891b2;
+	--provider-antigravity: #7c3aed;
+
+	/* Character-grid tokens: defaults mirror the tui values (1ch/1lh are
+	 * theme-agnostic units; no non-tui consumer exists today), so every
+	 * [data-theme]-declared token has its :root default here. */
+	--cell-w: 1ch;
+	--cell-h: 1lh;
+
+	/* Workspace panel type ladder (docs/design-specs/2026-06-24-workspace-panel-rework-design.md §5) */
+	--ws-fs-header: 11px;
+	--ws-fs-repo: 15px;
+	--ws-fs-branch: 13px;
+	--ws-fs-path: 12px;
+	--ws-fs-chip: 11px;
+	--rail: oklch(0.42 0.02 256); /* solid tree-rail (dark default) */
+
+	/* Syntax-highlighting tokens for markdown code blocks (spec D15/D16):
+	 * the GitHub-dark palette on the themed --popover code background.
+	 * --hljs-section lifted #1f6feb → #58a6ff (3.9:1 → 7.0:1) to clear the
+	 * 4.5:1 gate (hljs-contrast.test.ts); all others carried verbatim. */
+	--hljs-fg: #c9d1d9;
+	--hljs-comment: #8b949e;
+	--hljs-keyword: #ff7b72;
+	--hljs-entity: #d2a8ff;
+	--hljs-constant: #79c0ff;
+	--hljs-string: #a5d6ff;
+	--hljs-builtin: #ffa657;
+	--hljs-name: #7ee787;
+	--hljs-section: #58a6ff;
+	--hljs-bullet: #f2cc60;
+	--hljs-addition-fg: #aff5b4;
+	--hljs-addition-bg: #033a16;
+	--hljs-deletion-fg: #ffdcd7;
+	--hljs-deletion-bg: #67060c;
+
+	color: var(--foreground);
+	background: var(--background);
+}
+
+/* ---- shadcn default tokens: LIGHT ---- */
+[data-theme="light"] {
+	--background: oklch(1 0 0);
+	--foreground: oklch(0.129 0.042 264.695);
+	--card: oklch(1 0 0);
+	--card-foreground: oklch(0.129 0.042 264.695);
+	--popover: oklch(1 0 0);
+	--popover-foreground: oklch(0.129 0.042 264.695);
+	--primary: oklch(0.208 0.042 265.755);
+	--primary-foreground: oklch(0.984 0.003 247.858);
+	--secondary: oklch(0.968 0.007 247.896);
+	--secondary-foreground: oklch(0.208 0.042 265.755);
+	--muted: oklch(0.968 0.007 247.896);
+	/* WCAG AAA (docs/theme-wcag-aaa-spec.md): secondary text — labels,
+	 * placeholders, timestamps, metadata. 0.5 was 5.99:1 (AA only); 0.42 ->
+	 * 8.46:1 on the flat-white surface, clearing AAA's 7:1. Most pervasive muted
+	 * text, so the highest-impact legibility fix; also lifts placeholders,
+	 * blockquotes and table headers (which bridge to it). */
+	--muted-foreground: oklch(0.42 0.046 257.417);
+	--accent-foreground: oklch(0.208 0.042 265.755);
+	/* AAA: 0.52 was ~6.26:1 (AA); 0.45 -> 8.48:1. --danger bridges to this. */
+	--destructive: oklch(0.45 0.24 27.325);
+	--border: oklch(0.929 0.013 255.508);
+	/* control border (inputs/textareas via border-input): 0.929 was 1.23:1.
+	 * 0.6 -> ~3.9:1 (WCAG 1.4.11). --border (decorative pane dividers) is left
+	 * lighter on purpose so the UI does not turn boxy. */
+	--input: oklch(0.6 0.04 257);
+	/* focus ring: 0.704 was 2.63:1; 0.55 -> 4.85:1 (WCAG 2.4.11). */
+	--ring: oklch(0.55 0.04 256.788);
+	--rail: oklch(0.8 0.012 256);
+	--accent: var(--primary);
+	/* AAA: 0.52 was ~5.54:1 (AA); 0.42 -> 8.58:1. */
+	--info: oklch(0.42 0.17 250);
+	/* light did NOT define --warning, so it inherited dark's gold (0.828) =
+	 * 1.73:1. AAA accessible amber: 0.55 was ~5.07:1 on white but only 4.31:1 on
+	 * the old gradient top (sub-AA); 0.43 -> 8.51:1 on the flat-white surface. */
+	--warning: oklch(0.43 0.14 60);
+	/* AAA: darker green for the reviewed marker on the flat-white surface. */
+	--success: oklch(0.52 0.15 155);
+	--ready: oklch(0.55 0.11 230);
+
+	/* GitHub-light palette (migrated from the deleted hljs-light.css).
+	 * --hljs-builtin darkened #e36209 → #953800 (3.5:1 → 7.4:1) and
+	 * --hljs-addition-fg #22863a → #116329 (4.5:1 → 7.1:1 on its bg) to
+	 * clear the gate; all others carried verbatim. Keyword (4.57:1) and
+	 * name (4.65:1) pass with slim margin — do not darken the background. */
+	--hljs-fg: #24292e;
+	--hljs-comment: #6a737d;
+	--hljs-keyword: #d73a49;
+	--hljs-entity: #6f42c1;
+	--hljs-constant: #005cc5;
+	--hljs-string: #032f62;
+	--hljs-builtin: #953800;
+	--hljs-name: #22863a;
+	--hljs-section: #005cc5;
+	--hljs-bullet: #735c0f;
+	--hljs-addition-fg: #116329;
+	--hljs-addition-bg: #f0fff4;
+	--hljs-deletion-fg: #b31d28;
+	--hljs-deletion-bg: #ffeef0;
+
+	/* Neutral pane separators — match --panel-border (like the tui theme). */
+	--pane-border-sessions: var(--panel-border);
+	--pane-border-session-info: var(--panel-border);
+	--pane-border-terminal: var(--panel-border);
+	--pane-border-review: var(--panel-border);
+	/* Elevated popover surface reads better than the flat-white app background
+	 * for the inline-thread textarea (review module, slice 6). */
+	--inline-thread-textarea-bg: var(--panel-bg-elevated);
+	--sha-color: #6d4cbc;
+	--provider-claude: #b45309;
+	--provider-codex: #1d4ed8;
+	--provider-ezio: #b3247e;
+	--provider-cursor: #0e7490;
+	--provider-antigravity: #6d28d9;
+}
+
+/* ---- warm theme: existing palette via shadcn token names ---- */
+[data-theme="warm"] {
+	--background: #221c15;
+	--foreground: #f6efe4;
+	--card: #2a231b;
+	--card-foreground: #f6efe4;
+	--popover: #342c22;
+	--popover-foreground: #f6efe4;
+	--border: #4a3f31;
+	/* focus ring: #6d5b46 was 2.60:1; #9a8266 -> 4.63:1 (WCAG 2.4.11). Control
+	 * borders (--input) are inherited white/15% = 3.38:1, already AA. */
+	--ring: #9a8266;
+	--rail: #6b5d48;
+	--primary: #e58a5e;
+	--primary-foreground: #221c15;
+	--secondary: #3d2817;
+	--secondary-foreground: #f6efe4;
+	--muted: #3d2817;
+	--muted-foreground: #cab999;
+	--accent: #e58a5e;
+	--accent-foreground: #221c15;
+	--destructive: #d97058;
+	--warning: #dda85e;
+	--success: oklch(0.74 0.14 150);
+	--danger: #d97058;
+	--ready: #4f9d8f;
+	/* warm did not define --info -> inherited dark's blue. Pinned explicitly so
+	 * a future :root edit cannot silently change it (passes at 6.95:1). */
+	--info: oklch(0.72 0.13 235);
+
+	/* Warm-native code palette (spec D16): amber keyword family around
+	 * --primary #e58a5e, sand strings, khaki comments — every value picked
+	 * ≥ 4.5:1 on the warm --popover #342c22 (hljs-contrast.test.ts). */
+	--hljs-fg: #f6efe4;
+	--hljs-comment: #cab999;
+	--hljs-keyword: #e58a5e;
+	--hljs-entity: #e8a9a0;
+	--hljs-constant: #7cc0b0;
+	--hljs-string: #d9c39a;
+	--hljs-builtin: #dda85e;
+	--hljs-name: #a3c585;
+	--hljs-section: #f0a06c;
+	--hljs-bullet: #d9b573;
+	--hljs-addition-fg: #b8e0b9;
+	--hljs-addition-bg: #1e3620;
+	--hljs-deletion-fg: #f0c4b8;
+	--hljs-deletion-bg: #4a201a;
+
+	/* Warm theme: a dark espresso/umber take on the terminal surfaces — keeps
+	 * the terminal-ish dark feel but trades the cool blue-grey for warm
+	 * browns, ivory text, and a terracotta accent. Preview with
+	 * document.documentElement.setAttribute("data-theme", "warm"). */
+	/* Neutral pane separators — match --panel-border (like the tui theme). */
+	--pane-border-sessions: var(--panel-border);
+	--pane-border-session-info: var(--panel-border);
+	--pane-border-terminal: var(--panel-border);
+	--pane-border-review: var(--panel-border);
+	--sha-color: #c4a0db;
+	--provider-claude: #e58a5e;
+	--provider-codex: #5a9bd6;
+	--provider-ezio: #d97aae;
+	--provider-cursor: #22b8d0;
+	--provider-antigravity: #8b5cf6;
+}
+
+/* ---- Terminal UI theme: WebTUI-style stepped ladder on shadcn token names
+ * (docs/tui-css-spec.md §4). Dark-launch palette — opt-in via the Theme menu;
+ * preview with document.documentElement.setAttribute("data-theme", "tui").
+ * Ladder mapping: background=bg0, card/popover=bg1, muted/secondary/accent=bg2,
+ * border=bg3 (solid, never alpha), foreground=fg0, muted-foreground=fg2.
+ * --primary is the xterm dark cursor teal so chrome matches the terminal. ---- */
+[data-theme="tui"] {
+	--radius: 0rem;
+	--background: oklch(0.16 0.015 240);
+	--foreground: oklch(0.96 0.01 200);
+	--card: oklch(0.2 0.015 240);
+	--card-foreground: var(--foreground);
+	--popover: oklch(0.2 0.015 240);
+	--popover-foreground: var(--foreground);
+	--primary: oklch(0.78 0.13 175);
+	--primary-foreground: oklch(0.16 0.015 240);
+	--secondary: oklch(0.26 0.015 240);
+	--secondary-foreground: var(--foreground);
+	--muted: oklch(0.26 0.015 240);
+	--muted-foreground: oklch(0.68 0.02 230);
+	--accent: oklch(0.26 0.015 240);
+	--accent-foreground: var(--foreground);
+	--destructive: oklch(0.704 0.191 22.216);
+	/* tui did not define these -> inherited dark's values (both pass on the tui
+	 * dark surface). Pinned explicitly so a future :root edit can't break tui. */
+	--warning: oklch(0.828 0.122 75);
+	--info: oklch(0.72 0.13 235);
+	--success: oklch(0.74 0.13 165);
+	--ready: oklch(0.75 0.1 200);
+	--border: oklch(0.34 0.015 240);
+	--input: oklch(0.26 0.015 240);
+	--ring: var(--primary);
+	--rail: oklch(0.44 0.015 240);
+
+	/* Ladder-conformant code palette (spec D16, docs/tui-css-spec.md):
+	 * cursor-teal keywords + xterm-style accents on the bg1 --popover.
+	 * Literal oklch values (no var() — the contrast test parses literals);
+	 * keyword deliberately equals --primary's value. */
+	--hljs-fg: oklch(0.96 0.01 200);
+	--hljs-comment: oklch(0.7 0.02 230);
+	--hljs-keyword: oklch(0.78 0.13 175);
+	--hljs-entity: oklch(0.85 0.08 300);
+	--hljs-constant: oklch(0.8 0.1 235);
+	--hljs-string: oklch(0.87 0.06 140);
+	--hljs-builtin: oklch(0.8 0.11 65);
+	--hljs-name: oklch(0.85 0.12 145);
+	--hljs-section: oklch(0.75 0.12 210);
+	--hljs-bullet: oklch(0.83 0.1 90);
+	--hljs-addition-fg: oklch(0.85 0.1 150);
+	--hljs-addition-bg: oklch(0.3 0.05 150);
+	--hljs-deletion-fg: oklch(0.85 0.08 25);
+	--hljs-deletion-bg: oklch(0.3 0.08 25);
+
+	/* Character-grid tokens (spec §4.6): pin line-height so 1lh is
+	 * deterministic for cell-sized layout and box-drawing borders. */
+	line-height: 1.4;
+	--cell-w: 1ch;
+	--cell-h: 1lh;
+
+	/* Pane accent borders become solid full-opacity lines instead of rgba
+	 * washes — crisp 1px lines read as box-drawing (spec D3). */
+	--pane-border-sessions: var(--panel-border);
+	--pane-border-session-info: var(--panel-border);
+	--pane-border-terminal: var(--panel-border);
+	--pane-border-review: var(--panel-border);
+	/* Heavier chrome borders read as box-drawing rules. The 1px default for
+	 * `--shell-border-width` is declared above in :root block, and chrome
+	 * borders draw with `var(--shell-border-width) solid …`; here it widens to 2px. */
+	--shell-border-width: 2px;
+}
+
+/* ---------------- prototype page chrome (not part of the design) ---------------- */
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--background); color: var(--foreground);
+	font-family: "SF Mono", Menlo, ui-monospace, monospace; font-size: 12px; }
+.proto-bar { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center;
+	padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); background: var(--card); }
+.proto-bar b { color: var(--muted-foreground); font-weight: 400; margin-right: var(--space-1); }
+.proto-bar button { font: inherit; font-size: 11px; padding: 2px 8px; background: var(--background);
+	color: var(--muted-foreground); border: 1px solid var(--border); border-radius: 0; cursor: pointer; }
+.proto-bar button[aria-pressed="true"] { background: var(--secondary); color: var(--foreground); border-color: var(--ring); }
+.proto-sep { width: 1px; align-self: stretch; background: var(--border); margin: 0 var(--space-2); }
+.proto-notes { padding: var(--space-4) var(--space-5); color: var(--muted-foreground); line-height: 1.6; max-width: 980px; }
+.proto-notes h3 { color: var(--foreground); font-size: 12px; margin: var(--space-4) 0 var(--space-1); }
+.proto-notes code { color: var(--foreground); }
+
+/* ---------------- mock session header (chip bar) ---------------- */
+.chip-bar { display: flex; align-items: center; gap: var(--space-3); padding: 6px var(--space-4);
+	background: var(--card); border-bottom: 1px solid var(--border); min-height: 44px; }
+.chip { display: inline-flex; gap: 6px; align-items: center; padding: 2px 8px; border: 1px solid var(--border);
+	color: var(--muted-foreground); font-size: 11px; }
+.chip strong { color: var(--foreground); font-weight: 600; }
+.mock-terminal { height: 160px; margin: 0; padding: var(--space-3) var(--space-4); color: var(--muted-foreground);
+	font-size: 12px; line-height: 1.5; background: var(--background); border-bottom: 1px solid var(--border); }
+
+/* ---------------- usage strip (adapted from modules/usage.css) ---------------- */
+.shell-chip-bar__usage { margin-left: auto; display: flex; align-items: center; }
+.usage-strip { position: relative; display: flex; align-items: center; gap: 10px; padding: 3px 6px;
+	border: 1px solid transparent; }
+.usage-range { display: inline-flex; background: var(--panel-bg); border: 1px solid var(--panel-border); }
+.usage-range button { padding: 2px 6px; font: inherit; font-size: 9px; color: var(--text-muted); background: none; border: none; }
+.usage-range button.on { background: var(--panel-bg-elevated); color: var(--text-primary); }
+.usage-chart { display: flex; align-items: flex-end; gap: 1px; width: 120px; height: 28px; }
+.usage-chart span { flex: 1; background: var(--provider-codex, var(--info)); }
+.usage-chart span.c { background: var(--provider-claude, var(--warning)); }
+.usage-figure { display: inline-flex; flex-direction: column; font-size: 9px; line-height: 1.3; }
+.usage-figure-tok { color: var(--text-primary); font-weight: 600; }
+.usage-figure-cost { color: var(--text-muted); }
+.usage-caret { background: none; border: none; color: var(--text-muted); font-size: 13px; }
+
+/* ================= NEW: limit alert ================= */
+/* The strip carries data-limit-alert="warning|danger|success". The ring is a
+   solid 1px border in the alert token; warning/danger pulse its opacity
+   (precedent: sidebar actionRequired ring), success stays steady. No shadows. */
+.usage-strip[data-limit-alert] { --alert: var(--warning); }
+.usage-strip[data-limit-alert="danger"] { --alert: var(--danger); }
+.usage-strip[data-limit-alert="success"] { --alert: var(--success); }
+.usage-strip[data-limit-alert]::before { content: ""; position: absolute; inset: 0; pointer-events: none;
+	border: 1px solid var(--alert); }
+.usage-strip[data-limit-alert="warning"]::before { animation: usage-alert-pulse 2.4s ease-in-out infinite; }
+.usage-strip[data-limit-alert="danger"]::before { animation: usage-alert-pulse 1.4s ease-in-out infinite; }
+@keyframes usage-alert-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+
+.usage-alerts { display: inline-flex; gap: var(--space-1); }
+.usage-alert { display: inline-flex; align-items: center; border: 1px solid var(--a); color: var(--a);
+	background: var(--panel-bg); font-size: 10px; line-height: 1; }
+.usage-alert[data-level="warning"] { --a: var(--warning); }
+.usage-alert[data-level="danger"] { --a: var(--danger); }
+.usage-alert[data-level="success"] { --a: var(--success); }
+.usage-alert__body { font: inherit; color: inherit; background: none; border: none; padding: 3px 6px;
+	display: inline-flex; gap: 5px; align-items: center; }
+.usage-alert__body:hover, .usage-alert__x:hover { background: var(--secondary); }
+.usage-alert__glyph { font-weight: 700; }
+.usage-alert__label { font-weight: 600; letter-spacing: 0.02em; }
+.usage-alert__meta { color: var(--text-muted); }
+.usage-alert__x { font: inherit; color: var(--text-muted); background: none; border: none;
+	border-left: 1px solid var(--a); padding: 3px 5px; }
+.usage-alert__ack { font: inherit; font-size: 11px; font-weight: 700; color: var(--a); background: none;
+	border: none; border-left: 1px solid var(--a); padding: 3px 5px; }
+.usage-alert__ack:hover { background: var(--secondary); }
+/* acknowledged limit: badge stays (blocked until reset) but is steady and quieter */
+.usage-alert[data-acked="true"] .usage-alert__label { font-weight: 400; }
+.usage-alert__ack:focus-visible, .usage-alert__body:focus-visible, .usage-alert__x:focus-visible { outline: 1px solid var(--ring); outline-offset: -1px; }
+
+
+@media (prefers-reduced-motion: reduce) { .usage-strip[data-limit-alert]::before { animation: none; } }
+.reduce-motion .usage-strip[data-limit-alert]::before { animation: none; }
+</style>
+</head>
+<body>
+<div class="proto-bar" role="toolbar" aria-label="prototype controls">
+	<b>theme</b>
+	<button data-theme-btn="dark" aria-pressed="true">dark</button>
+	<button data-theme-btn="light">light</button>
+	<button data-theme-btn="warm">warm</button>
+	<button data-theme-btn="tui">tui</button>
+	<span class="proto-sep"></span>
+	<b>scenario</b>
+	<button data-scn="none" aria-pressed="true">no alert</button>
+	<button data-scn="w5">5h crossed 80%</button>
+	<button data-scn="d5">5h limit reached</button>
+	<button data-scn="both">5h reached + weekly 80%</button>
+	<button data-scn="dw">weekly limit reached</button>
+	<button data-scn="dwd5">weekly + 5h both reached</button>
+	<button data-scn="reset">5h reset</button>
+	<button data-scn="wreset">weekly reset</button>
+	<span class="proto-sep"></span>
+	<button id="rm">reduced motion: off</button>
+</div>
+
+<div class="chip-bar">
+	<span class="chip"> <strong>feat/review-pass</strong></span>
+	<span class="chip">~/Dev/ai-14all/.worktrees/review-pass</span>
+	<div class="shell-chip-bar__usage">
+		<div class="usage-strip" id="strip">
+			<span class="usage-range"><button class="on">W</button><button>M</button></span>
+			<span class="usage-chart" id="chart"></span>
+			<span class="usage-figure"><span class="usage-figure-tok">41.2M</span><span class="usage-figure-cost">~$38.40</span></span>
+			<span class="usage-alerts" id="alerts"></span>
+			<button class="usage-caret" aria-label="Open token breakdown">▾</button>
+		</div>
+	</div>
+</div>
+<pre class="mock-terminal">$ codex review --base master
+› Reviewing 14 files …
+  ■ services/usage/codex-source.ts
+  ■ services/usage/sweep.ts
+</pre>
+
+<div class="proto-notes">
+	<h3>Behavior (stubbed here)</h3>
+	• A badge appears only when a level is <em>crossed while the app is running</em> — never for a level already exceeded at launch.<br>
+	• One badge per window (5h, weekly). A newer level for the same window replaces the older badge (80% → limit reached).<br>
+	• While any warning/danger badge is undismissed, the whole usage strip carries a pulsing ring in the most severe color (danger 1.4s, warning 2.4s). Reset badges are steady, no pulse.<br>
+	• <b>Limit reached</b> badge (5h <em>or</em> weekly — same rule for both) cannot be dismissed — it stays until that window resets, because Codex is blocked until then. the <code>✓</code> button acknowledges it: the ring stops pulsing, the badge stays (steady). On reset it is replaced by the reset badge.<br>
+	• <b>80%</b> and <b>reset</b> badges: <code>×</code> dismisses. Clicking a badge body opens the usage popover (Codex limits section) and acknowledges/dismisses the same way its button would.<br>
+	• <b>Weekly limit reached supersedes all 5h badges</b> (80%, limit, reset): they are hidden, and 5h crossings while the weekly limit holds create no badges. After the weekly reset only the weekly reset badge shows; 5h alerts resume normally.<br>
+	• The strip ring pulses only while some warning/limit badge is unacknowledged.<br>
+	• <b>Reset badge</b> (<code>↻ CODEX 5H · reset 12m ago</code>, same for weekly) replaces the limit badge when that window passes its reset time. The relative time updates live (just now → 12m ago → 2h ago) so you know it reset and for how long you've been unblocked. Stays until dismissed with <code>×</code>.<br>
+	• <code>prefers-reduced-motion</code>: ring is steady, never pulses.<br>
+	• Setting: <code>Settings › Usage › Codex limit alerts</code> (default on). Off = no badges, no ring.
+	<h3>In-app glyphs (mock uses text fallbacks)</h3>
+	warning/limit: Nerd Font <code>nf-md-alert</code> (mock: ▲) · reset: <code>nf-md-restart</code> (mock: ↻) · acknowledge: <code>nf-md-check</code> (mock: ✓, title "Acknowledge") · dismiss: <code>nf-md-close</code> (mock: ×)
+</div>
+
+<script>
+const bars = [3,5,4,7,6,9,4];
+document.getElementById("chart").innerHTML = bars.map((h,i) =>
+	`<span style="height:${h*3}px" class="${i%2?'c':''}"></span>`).join("");
+const SCN = {
+	none: [],
+	w5: [{ level: "warning", label: "CODEX 5H 80%", meta: "resets 8:10pm" }],
+	d5: [{ level: "danger", label: "CODEX 5H LIMIT", meta: "resets 8:10pm" }],
+	both: [{ level: "danger", label: "CODEX 5H LIMIT", meta: "resets 8:10pm" },
+	       { level: "warning", label: "CODEX WEEK 80%", meta: "resets Mon 7am" }],
+	dw: [{ level: "danger", label: "CODEX WEEK LIMIT", meta: "resets Mon 7am" }],
+	// the 5h badge is present in state but superseded by the weekly limit
+	dwd5: [{ level: "danger", label: "CODEX 5H LIMIT", meta: "resets 8:10pm" },
+	       { level: "danger", label: "CODEX WEEK LIMIT", meta: "resets Mon 7am" }],
+	wreset: [{ level: "success", label: "CODEX WEEK", meta: "reset 2h ago" }],
+	reset: [{ level: "success", label: "CODEX 5H", meta: "reset 12m ago" }],
+};
+const clone = (xs) => xs.map(a => ({ ...a, acked: false }));
+let alerts = [];
+// Weekly limit reached supersedes every 5h badge: nothing can be done until the weekly reset.
+const visible = () => alerts.some(a => a.level === "danger" && a.label.includes("WEEK"))
+	? alerts.filter(a => a.label.includes("WEEK")) : alerts;
+const sev = { danger: 3, warning: 2, success: 1 };
+function render() {
+	const strip = document.getElementById("strip");
+	const shown = visible();
+	const top = shown.filter(a => !a.acked && a.level !== "success").sort((a,b) => sev[b.level]-sev[a.level])[0];
+	if (top) strip.dataset.limitAlert = top.level; else delete strip.dataset.limitAlert;
+	document.getElementById("alerts").innerHTML = shown.map((a) => { const i = alerts.indexOf(a); return `
+		<span class="usage-alert" data-level="${a.level}" data-acked="${a.acked}" role="status">
+			<button class="usage-alert__body" data-open="${i}" title="Open Codex limits">
+				<span class="usage-alert__glyph">${a.level === "success" ? "↻" : "▲"}</span>
+				<span class="usage-alert__label">${a.label}</span>
+				<span class="usage-alert__meta">· ${a.meta}</span>
+			</button>
+			${a.level === "danger"
+				? (a.acked ? "" : `<button class="usage-alert__ack" data-ack="${i}" aria-label="Acknowledge ${a.label}" title="Acknowledge">✓</button>`)
+				: `<button class="usage-alert__x" data-dismiss="${i}" aria-label="Dismiss ${a.label}">×</button>`}
+		</span>`; }).join("");
+}
+document.addEventListener("click", (e) => {
+	const t = e.target.closest("button"); if (!t) return;
+	if (t.dataset.themeBtn) {
+		document.documentElement.dataset.theme = t.dataset.themeBtn;
+		document.querySelectorAll("[data-theme-btn]").forEach(b => b.setAttribute("aria-pressed", b === t));
+	} else if (t.dataset.scn) {
+		alerts = clone(SCN[t.dataset.scn]);
+		document.querySelectorAll("[data-scn]").forEach(b => b.setAttribute("aria-pressed", b === t));
+		render();
+	} else if (t.dataset.ack !== undefined) {
+		alerts[Number(t.dataset.ack)].acked = true; render();
+	} else if (t.dataset.dismiss !== undefined || t.dataset.open !== undefined) {
+		const i = Number(t.dataset.dismiss ?? t.dataset.open);
+		if (alerts[i].level === "danger") alerts[i].acked = true; else alerts.splice(i, 1);
+		render();
+	} else if (t.id === "rm") {
+		const on = document.body.classList.toggle("reduce-motion");
+		t.textContent = `reduced motion: ${on ? "on" : "off"}`;
+	}
+});
+render();
+</script>
+</body>
+</html>
