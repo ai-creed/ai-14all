@@ -117,10 +117,46 @@ export function parseCodexRateLimits(line: string): ProviderRateLimits | null {
 		typeof o.timestamp === "string" ? o.timestamp : "",
 	);
 	if (Number.isNaN(capturedAtMs)) return null;
+	const primary = win(rl.primary);
+	const secondary = win(rl.secondary);
+	// A snapshot with no windows (e.g. codex-cli's "premium" limit_id) carries no
+	// reading; returning it would supersede the last real one and zero the gauge.
+	if (!primary && !secondary) return null;
 	return {
 		capturedAtMs,
 		planType: typeof rl.plan_type === "string" ? rl.plan_type : "",
-		primary: win(rl.primary),
-		secondary: win(rl.secondary),
+		primary,
+		secondary,
+	};
+}
+
+// Snapshots of the same window report resets_at with a few seconds of jitter;
+// distinct windows are hours apart.
+const SAME_WINDOW_TOLERANCE_MS = 10 * 60_000;
+
+function mergeWindow(
+	a: RateLimitWindow | null,
+	b: RateLimitWindow | null,
+): RateLimitWindow | null {
+	if (!a || !b) return a ?? b;
+	if (Math.abs(a.resetsAtMs - b.resetsAtMs) <= SAME_WINDOW_TOLERANCE_MS)
+		return b.usedPercent > a.usedPercent ? b : a;
+	return b.resetsAtMs > a.resetsAtMs ? b : a;
+}
+
+// Combine rate-limit readings from concurrent sessions, per window: within one
+// window usage only grows, so the highest reading is the freshest even when a
+// lagging session logged it later; across windows the newer window wins.
+export function mergeCodexLimits(
+	prev: ProviderRateLimits | null,
+	next: ProviderRateLimits,
+): ProviderRateLimits {
+	if (!prev) return next;
+	const newer = next.capturedAtMs >= prev.capturedAtMs ? next : prev;
+	return {
+		capturedAtMs: newer.capturedAtMs,
+		planType: newer.planType,
+		primary: mergeWindow(prev.primary, next.primary),
+		secondary: mergeWindow(prev.secondary, next.secondary),
 	};
 }
