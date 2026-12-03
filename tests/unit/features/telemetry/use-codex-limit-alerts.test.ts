@@ -1,6 +1,9 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { LimitGauge, UsageSnapshot } from "../../../../shared/models/usage";
+import type {
+	LimitGauge,
+	UsageSnapshot,
+} from "../../../../shared/models/usage";
 import { useCodexLimitAlerts } from "../../../../src/features/telemetry/hooks/use-codex-limit-alerts";
 
 const T = 1_800_000_000_000;
