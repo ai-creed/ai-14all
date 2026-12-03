@@ -1,7 +1,8 @@
-import type {
-	ProviderRateLimits,
-	RateLimitWindow,
-	UsageEvent,
+import {
+	CODEX_SAME_WINDOW_TOLERANCE_MS,
+	type ProviderRateLimits,
+	type RateLimitWindow,
+	type UsageEvent,
 } from "../../shared/models/usage.js";
 import { codexTokens, type CodexUsageRaw } from "./token-math.js";
 
@@ -130,16 +131,12 @@ export function parseCodexRateLimits(line: string): ProviderRateLimits | null {
 	};
 }
 
-// Snapshots of the same window report resets_at with a few seconds of jitter;
-// distinct windows are hours apart.
-const SAME_WINDOW_TOLERANCE_MS = 10 * 60_000;
-
 function mergeWindow(
 	a: RateLimitWindow | null,
 	b: RateLimitWindow | null,
 ): RateLimitWindow | null {
 	if (!a || !b) return a ?? b;
-	if (Math.abs(a.resetsAtMs - b.resetsAtMs) <= SAME_WINDOW_TOLERANCE_MS)
+	if (Math.abs(a.resetsAtMs - b.resetsAtMs) <= CODEX_SAME_WINDOW_TOLERANCE_MS)
 		return b.usedPercent > a.usedPercent ? b : a;
 	return b.resetsAtMs > a.resetsAtMs ? b : a;
 }

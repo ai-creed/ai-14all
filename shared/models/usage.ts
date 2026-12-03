@@ -56,6 +56,10 @@ export interface UsageRow {
 	costUsd: number | null; // notional; null only if the provider has no rate at all
 }
 
+// Codex snapshots of the same rate-limit window report resets_at with a few
+// seconds of jitter; distinct windows are hours apart.
+export const CODEX_SAME_WINDOW_TOLERANCE_MS = 10 * 60_000;
+
 export interface LimitGauge {
 	provider: UsageProvider;
 	fiveHour: { percent: number; resetsAtMs: number | null };
