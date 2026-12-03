@@ -444,9 +444,11 @@
 	.usage-alerts {
 		display: inline-flex;
 		gap: 6px;
+		flex-shrink: 0;
 	}
 	.usage-alert {
 		display: inline-flex;
+		white-space: nowrap;
 		border: 1px solid;
 		border-radius: 0;
 		background: var(--panel-bg);
