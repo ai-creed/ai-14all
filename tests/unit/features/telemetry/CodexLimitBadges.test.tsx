@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { CodexLimitBadges } from "../../../../src/features/telemetry/components/CodexLimitBadges";
+import { formatResetClock } from "../../../../src/features/telemetry/logic/codex-alert-format";
 import type { CodexBadge } from "../../../../src/features/telemetry/logic/codex-limit-alerts";
 
 const nowMs = new Date(2026, 11, 3, 12, 0, 0).getTime();
@@ -46,9 +47,9 @@ describe("CodexLimitBadges", () => {
 		).toBeTruthy();
 		expect(screen.queryByRole("button", { name: /^Dismiss/ })).toBeNull();
 		expect(
-			container.querySelector(".usage-alert")?.classList.contains(
-				"usage-alert--danger",
-			),
+			container
+				.querySelector(".usage-alert")
+				?.classList.contains("usage-alert--danger"),
 		).toBe(true);
 	});
 
@@ -58,9 +59,9 @@ describe("CodexLimitBadges", () => {
 		]);
 		expect(screen.getByText("reset 12m ago")).toBeTruthy();
 		expect(
-			container.querySelector(".usage-alert")?.classList.contains(
-				"usage-alert--success",
-			),
+			container
+				.querySelector(".usage-alert")
+				?.classList.contains("usage-alert--success"),
 		).toBe(true);
 		expect(
 			screen.getByRole("button", { name: "Dismiss CODEX 5H reset" }),
@@ -72,9 +73,9 @@ describe("CodexLimitBadges", () => {
 			{ window: "fiveHour", kind: "limit", resetsAtMs, acknowledged: true },
 		]);
 		expect(
-			container.querySelector(".usage-alert")?.classList.contains(
-				"usage-alert--acked",
-			),
+			container
+				.querySelector(".usage-alert")
+				?.classList.contains("usage-alert--acked"),
 		).toBe(true);
 		expect(
 			screen.getByRole("button", { name: "Acknowledge CODEX 5H LIMIT" }),
@@ -94,6 +95,17 @@ describe("CodexLimitBadges", () => {
 		fireEvent.click(screen.getByText("CODEX WEEK 80%"));
 		expect(warn.onOpenDetails).toHaveBeenCalledTimes(1);
 		expect(warn.onDismiss).toHaveBeenCalledWith("weekly");
+	});
+
+	it("body button names label, meta and its side effect; title shows full copy", () => {
+		setup([
+			{ window: "fiveHour", kind: "limit", resetsAtMs, acknowledged: false },
+		]);
+		const meta = `resets ${formatResetClock(resetsAtMs, "fiveHour")}`;
+		const body = screen.getByRole("button", {
+			name: `CODEX 5H LIMIT, ${meta}. Open usage details and acknowledge`,
+		});
+		expect(body.getAttribute("title")).toBe(`CODEX 5H LIMIT · ${meta}`);
 	});
 
 	it("forwards rootRef to the group element", () => {

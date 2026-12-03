@@ -51,6 +51,8 @@ export function CodexLimitBadges({
 						<button
 							type="button"
 							className="usage-alert__body"
+							aria-label={`${copy.label}, ${copy.meta}. Open usage details and ${copy.actionTitle.toLowerCase()}`}
+							title={`${copy.label} · ${copy.meta}`}
 							onClick={() => {
 								onOpenDetails();
 								act();
