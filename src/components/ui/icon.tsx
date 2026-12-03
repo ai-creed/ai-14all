@@ -53,6 +53,10 @@ export const ICON_GLYPHS = {
 	trash: { fallback: "🗑", nf: "" }, // trash (nf-fa-trash, U+F1F8)
 	play: { fallback: "▶", nf: "" }, // play (nf-fa-play, U+F04B)
 	help: { fallback: "?", nf: "" }, // question-circle (nf-fa-question_circle, U+F059)
+	alert: { fallback: "▲", nf: "\u{F0026}" }, // nf-md-alert
+	restart: { fallback: "↻", nf: "\u{F0709}" }, // nf-md-restart
+	"md-check": { fallback: "✓", nf: "\u{F012C}" }, // nf-md-check
+	"md-close": { fallback: "×", nf: "\u{F0156}" }, // nf-md-close
 } as const;
 
 export type IconName = keyof typeof ICON_GLYPHS;

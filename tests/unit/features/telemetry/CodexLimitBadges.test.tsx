@@ -1,0 +1,113 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { CodexLimitBadges } from "../../../../src/features/telemetry/components/CodexLimitBadges";
+import type { CodexBadge } from "../../../../src/features/telemetry/logic/codex-limit-alerts";
+
+const nowMs = new Date(2026, 11, 3, 12, 0, 0).getTime();
+const resetsAtMs = nowMs + 3 * 3_600_000;
+
+function setup(badges: CodexBadge[]) {
+	const handlers = {
+		onAcknowledge: vi.fn(),
+		onDismiss: vi.fn(),
+		onOpenDetails: vi.fn(),
+	};
+	const view = render(
+		<CodexLimitBadges badges={badges} nowMs={nowMs} {...handlers} />,
+	);
+	return { ...view, ...handlers };
+}
+
+describe("CodexLimitBadges", () => {
+	it("renders nothing for no badges", () => {
+		const { container } = setup([]);
+		expect(container).toBeEmptyDOMElement();
+	});
+
+	it("warning badge: label, meta, dismiss", () => {
+		const { onDismiss, onOpenDetails } = setup([
+			{ window: "fiveHour", kind: "warning", resetsAtMs },
+		]);
+		expect(screen.getByText("CODEX 5H 80%")).toBeTruthy();
+		expect(screen.getByText(/^resets /)).toBeTruthy();
+		const btn = screen.getByRole("button", { name: "Dismiss CODEX 5H 80%" });
+		expect(btn.getAttribute("title")).toBe("Dismiss");
+		fireEvent.click(btn);
+		expect(onDismiss).toHaveBeenCalledWith("fiveHour");
+		expect(onOpenDetails).not.toHaveBeenCalled();
+	});
+
+	it("limit badge: acknowledge only, no dismiss", () => {
+		const { container } = setup([
+			{ window: "weekly", kind: "limit", resetsAtMs, acknowledged: false },
+		]);
+		expect(
+			screen.getByRole("button", { name: "Acknowledge CODEX WEEK LIMIT" }),
+		).toBeTruthy();
+		expect(screen.queryByRole("button", { name: /^Dismiss/ })).toBeNull();
+		expect(
+			container.querySelector(".usage-alert")?.classList.contains(
+				"usage-alert--danger",
+			),
+		).toBe(true);
+	});
+
+	it("reset badge shows relative age", () => {
+		const { container } = setup([
+			{ window: "fiveHour", kind: "reset", resetAtMs: nowMs - 12 * 60_000 },
+		]);
+		expect(screen.getByText("reset 12m ago")).toBeTruthy();
+		expect(
+			container.querySelector(".usage-alert")?.classList.contains(
+				"usage-alert--success",
+			),
+		).toBe(true);
+		expect(
+			screen.getByRole("button", { name: "Dismiss CODEX 5H reset" }),
+		).toBeTruthy();
+	});
+
+	it("acknowledged limit keeps its action and gains the acked class", () => {
+		const { container } = setup([
+			{ window: "fiveHour", kind: "limit", resetsAtMs, acknowledged: true },
+		]);
+		expect(
+			container.querySelector(".usage-alert")?.classList.contains(
+				"usage-alert--acked",
+			),
+		).toBe(true);
+		expect(
+			screen.getByRole("button", { name: "Acknowledge CODEX 5H LIMIT" }),
+		).toBeTruthy();
+	});
+
+	it("body click opens details and performs the badge action", () => {
+		const limit = setup([
+			{ window: "fiveHour", kind: "limit", resetsAtMs, acknowledged: false },
+		]);
+		fireEvent.click(screen.getByText("CODEX 5H LIMIT"));
+		expect(limit.onOpenDetails).toHaveBeenCalledTimes(1);
+		expect(limit.onAcknowledge).toHaveBeenCalledWith("fiveHour");
+		limit.unmount();
+
+		const warn = setup([{ window: "weekly", kind: "warning", resetsAtMs }]);
+		fireEvent.click(screen.getByText("CODEX WEEK 80%"));
+		expect(warn.onOpenDetails).toHaveBeenCalledTimes(1);
+		expect(warn.onDismiss).toHaveBeenCalledWith("weekly");
+	});
+
+	it("forwards rootRef to the group element", () => {
+		const ref = { current: null as HTMLSpanElement | null };
+		render(
+			<CodexLimitBadges
+				badges={[{ window: "weekly", kind: "warning", resetsAtMs }]}
+				nowMs={nowMs}
+				onAcknowledge={vi.fn()}
+				onDismiss={vi.fn()}
+				onOpenDetails={vi.fn()}
+				rootRef={ref}
+			/>,
+		);
+		expect(ref.current?.getAttribute("role")).toBe("group");
+	});
+});
