@@ -3,13 +3,20 @@
  * tokens.css, not here. */
 @layer app.components {
 	/* token telemetry strip */
+	/* Zero flex-basis: the strip only takes space left after the session
+	 * identity/meta, so badges clip before the title or branch shrink (a
+	 * shrink-weighted basis still nudged them into ellipsis by a subpixel).
+	 * No overflow here or the ring's -3px inset is clipped. */
 	.shell-chip-bar__usage {
-		margin-left: auto;
+		flex: 1 1 0;
+		min-width: 0;
 		display: flex;
 		align-items: center;
+		justify-content: safe flex-end;
 	}
 	.usage-strip {
 		position: relative;
+		min-width: 0;
 		display: flex;
 		align-items: center;
 		gap: 10px;
@@ -444,10 +451,13 @@
 	.usage-alerts {
 		display: inline-flex;
 		gap: 6px;
-		flex-shrink: 0;
+		min-width: 0;
+		flex-shrink: 1;
+		overflow: hidden;
 	}
 	.usage-alert {
 		display: inline-flex;
+		min-width: 0;
 		white-space: nowrap;
 		border: 1px solid;
 		border-radius: 0;
@@ -479,7 +489,12 @@
 		font: inherit;
 		cursor: pointer;
 	}
+	.usage-alert__body {
+		min-width: 0;
+		overflow: hidden;
+	}
 	.usage-alert__action {
+		flex-shrink: 0;
 		border-left: 1px solid;
 	}
 	.usage-alert__body:hover,
@@ -490,6 +505,9 @@
 		font-weight: 600;
 	}
 	.usage-alert__meta {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		color: var(--text-muted);
 	}
 	.usage-strip[data-limit-alert]::before {
