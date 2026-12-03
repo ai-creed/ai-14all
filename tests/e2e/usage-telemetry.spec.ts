@@ -592,31 +592,63 @@ test.describe.serial("usage telemetry — Codex limit alerts", () => {
 		await expect(group.getByText("CODEX 5H LIMIT")).toHaveCount(0);
 
 		// A new 5h window at its limit alongside the weekly warning: two badges
-		// must clip themselves, never squeeze the session title or branch out.
+		// shrink to glyph + short label, never collapsing the session identity
+		// or the range toggle.
 		appendReading(100, R5 + 10 * 3600, 85);
 		await expect(group.getByText("CODEX 5H LIMIT")).toBeVisible({
 			timeout: 20_000,
 		});
 		await expect(group.getByText("CODEX WEEK 80%")).toBeVisible();
 		const chipBar = page.locator(".shell-chip-bar");
+		const rangeW = strip
+			.getByRole("group", { name: "range" })
+			.getByRole("button", { name: "W", exact: true });
 		for (const width of [1280, 1500]) {
 			await app!.evaluate(({ BrowserWindow }, w) => {
 				BrowserWindow.getAllWindows()[0]?.setSize(w, 900);
 			}, width);
 			await expect
-				.poll(() => page.evaluate(() => window.innerWidth))
-				.toBeLessThanOrEqual(width);
+				.poll(() => page.evaluate(() => window.outerWidth))
+				.toBe(width);
 			for (const part of ["title", "branch"]) {
-				const box = await chipBar
-					.locator(`.shell-chip-bar__${part}`)
-					.boundingBox();
-				expect(box?.width ?? 0, `${part} at ${width}px`).toBeGreaterThan(0);
+				const el = chipBar.locator(`.shell-chip-bar__${part}`);
+				const size = await el.evaluate((e) => ({
+					client: e.clientWidth,
+					scroll: e.scrollWidth,
+				}));
+				// At 1500 there is room for the full identity; at 1280 two badge
+				// floors leave less, so identity ellipsizes but stays readable.
+				if (width >= 1500)
+					expect(
+						size.scroll,
+						`${part} truncated at ${width}px`,
+					).toBeLessThanOrEqual(size.client);
+				else
+					expect(size.client, `${part} at ${width}px`).toBeGreaterThanOrEqual(
+						24,
+					);
 			}
+			// The toggle's box clips its buttons (overflow: hidden), so compare
+			// the visible group width with the W button's natural width.
+			await expect(rangeW).toBeVisible();
+			const rangeGroup = await strip
+				.getByRole("group", { name: "range" })
+				.boundingBox();
+			const wButton = await rangeW.boundingBox();
+			expect(
+				rangeGroup!.x + rangeGroup!.width,
+				`W toggle clipped at ${width}px`,
+			).toBeGreaterThanOrEqual(wButton!.x + Math.max(wButton!.width, 14));
 			const bar = await chipBar.boundingBox();
 			const note = await page
 				.getByRole("button", { name: "Open note" })
 				.boundingBox();
 			expect(note!.x + note!.width).toBeLessThanOrEqual(bar!.x + bar!.width);
+			const alerts = await group.boundingBox();
+			const commands = await page
+				.getByRole("button", { name: "Open command palette" })
+				.boundingBox();
+			expect(alerts!.x + alerts!.width).toBeLessThanOrEqual(commands!.x);
 		}
 	});
 });
