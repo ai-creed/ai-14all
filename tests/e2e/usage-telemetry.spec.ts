@@ -412,7 +412,11 @@ test.describe.serial("usage telemetry — Codex limit alerts", () => {
 	const R5 = nowSec + 2 * 3600;
 	const RW = nowSec + 3 * 86_400;
 
-	const appendReading = (primaryPercent: number, primaryResetsAt: number) => {
+	const appendReading = (
+		primaryPercent: number,
+		primaryResetsAt: number,
+		secondaryPercent = 10,
+	) => {
 		appendFileSync(
 			logPath,
 			`${JSON.stringify({
@@ -437,7 +441,7 @@ test.describe.serial("usage telemetry — Codex limit alerts", () => {
 							resets_at: primaryResetsAt,
 						},
 						secondary: {
-							used_percent: 10,
+							used_percent: secondaryPercent,
 							window_minutes: 10080,
 							resets_at: RW,
 						},
@@ -538,6 +542,9 @@ test.describe.serial("usage telemetry — Codex limit alerts", () => {
 
 		// A later window means the limit reset.
 		appendReading(5, R5 + 5 * 3600);
+		await expect(group.getByText("CODEX 5H", { exact: true })).toBeVisible({
+			timeout: 20_000,
+		});
 		await expect(group.getByText("reset just now")).toBeVisible({
 			timeout: 20_000,
 		});
@@ -563,14 +570,25 @@ test.describe.serial("usage telemetry — Codex limit alerts", () => {
 
 		// Re-enabling starts from a fresh baseline: no replay of the standing limit.
 		await page.getByRole("button", { name: "Settings", exact: true }).click();
-		await settingsDialog
-			.getByRole("checkbox", { name: "Codex limit alerts" })
-			.check();
+		await toggle.check();
 		await settingsDialog.getByRole("button", { name: "Close" }).click();
-		appendReading(100, R5 + 5 * 3600);
-		// Let the worker emit the new snapshot before asserting the absence.
-		await expect(strip).toBeVisible();
-		await page.waitForTimeout(4_000);
-		await expect(group).toHaveCount(0);
+		// First post-enable snapshot becomes the baseline (5h 100, week 10). Each
+		// append adds tokens, so a changed strip text proves that snapshot landed
+		// before the next append can be coalesced into it.
+		const beforeBaseline = await strip.innerText();
+		appendReading(100, R5 + 5 * 3600, 10);
+		await expect
+			.poll(async () => strip.innerText(), { timeout: 20_000 })
+			.not.toBe(beforeBaseline);
+		// A real weekly crossing proves the post-enable snapshots were reduced.
+		appendReading(100, R5 + 5 * 3600, 85);
+		await expect(
+			page.getByRole("button", { name: "Dismiss CODEX WEEK 80%" }),
+		).toBeVisible({ timeout: 20_000 });
+		// The standing 5h limit from before the disable is not replayed.
+		await expect(
+			page.getByRole("button", { name: "Acknowledge CODEX 5H LIMIT" }),
+		).toHaveCount(0);
+		await expect(group.getByText("CODEX 5H LIMIT")).toHaveCount(0);
 	});
 });
