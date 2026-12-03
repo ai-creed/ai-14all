@@ -590,5 +590,33 @@ test.describe.serial("usage telemetry — Codex limit alerts", () => {
 			page.getByRole("button", { name: "Acknowledge CODEX 5H LIMIT" }),
 		).toHaveCount(0);
 		await expect(group.getByText("CODEX 5H LIMIT")).toHaveCount(0);
+
+		// A new 5h window at its limit alongside the weekly warning: two badges
+		// must clip themselves, never squeeze the session title or branch out.
+		appendReading(100, R5 + 10 * 3600, 85);
+		await expect(group.getByText("CODEX 5H LIMIT")).toBeVisible({
+			timeout: 20_000,
+		});
+		await expect(group.getByText("CODEX WEEK 80%")).toBeVisible();
+		const chipBar = page.locator(".shell-chip-bar");
+		for (const width of [1280, 1500]) {
+			await app!.evaluate(({ BrowserWindow }, w) => {
+				BrowserWindow.getAllWindows()[0]?.setSize(w, 900);
+			}, width);
+			await expect
+				.poll(() => page.evaluate(() => window.innerWidth))
+				.toBeLessThanOrEqual(width);
+			for (const part of ["title", "branch"]) {
+				const box = await chipBar
+					.locator(`.shell-chip-bar__${part}`)
+					.boundingBox();
+				expect(box?.width ?? 0, `${part} at ${width}px`).toBeGreaterThan(0);
+			}
+			const bar = await chipBar.boundingBox();
+			const note = await page
+				.getByRole("button", { name: "Open note" })
+				.boundingBox();
+			expect(note!.x + note!.width).toBeLessThanOrEqual(bar!.x + bar!.width);
+		}
 	});
 });
