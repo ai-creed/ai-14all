@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { existsSync, watch } from "node:fs";
+import { mergeCodexLimits } from "../../../services/usage/codex-source.js";
 import { jsonlDrivers } from "../../../services/usage/providers/index.js";
 import { buildRangeResult } from "../../../services/usage/range.js";
 import { buildSnapshot } from "../../../services/usage/snapshot.js";
@@ -179,13 +180,8 @@ parentPort.on("message", (e: { data: MainToWorker }) => {
 		// offset). Recover it straight from the logs so the gauge shows on launch;
 		// onLimits keeps it live as new codex turns arrive.
 		const recovered = recoverCodexLimits(cfg.home);
-		if (
-			recovered &&
-			(!state.codexLimits ||
-				recovered.capturedAtMs > state.codexLimits.capturedAtMs)
-		) {
-			state.codexLimits = recovered;
-		}
+		if (recovered)
+			state.codexLimits = mergeCodexLimits(state.codexLimits, recovered);
 		const roots = jsonlDrivers.flatMap((d) => d.roots(cfg!.home));
 		// Readiness (design §3.4): announced ONLY when the first sweep and its
 		// persist both actually succeeded, which is what the host's re-fork

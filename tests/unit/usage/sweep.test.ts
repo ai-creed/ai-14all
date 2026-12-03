@@ -226,6 +226,100 @@ describe("loadPersistedState single atomic state file", () => {
 		// resets_at (seconds) is converted to ms
 		expect(rl?.primary?.resetsAtMs).toBe(1_782_739_536_000);
 	});
+
+	it("recoverCodexLimits keeps the highest same-window reading across concurrent sessions and ignores window-less snapshots", () => {
+		const home = mkdtempSync(join(tmpdir(), "codex-home-"));
+		const dir = join(home, ".codex", "sessions", "2026", "12", "03");
+		mkdirSync(dir, { recursive: true });
+		const line = (
+			ts: string,
+			p: number,
+			pReset: number,
+			s: number,
+			sReset: number,
+		): string =>
+			JSON.stringify({
+				timestamp: ts,
+				type: "event_msg",
+				payload: {
+					type: "token_count",
+					rate_limits: {
+						limit_id: "codex",
+						primary: {
+							used_percent: p,
+							window_minutes: 300,
+							resets_at: pReset,
+						},
+						secondary: {
+							used_percent: s,
+							window_minutes: 10_080,
+							resets_at: sReset,
+						},
+						plan_type: "plus",
+					},
+				},
+			});
+		const premium = JSON.stringify({
+			timestamp: "2026-12-03T08:55:25.861Z",
+			type: "event_msg",
+			payload: {
+				type: "token_count",
+				rate_limits: {
+					limit_id: "premium",
+					primary: null,
+					secondary: null,
+					plan_type: "plus",
+				},
+			},
+		});
+		// Session A reads 100/16; session B one second later reads a lagging
+		// 98/15 with a few seconds of resets_at jitter (same windows), then a
+		// window-less "premium" snapshot.
+		writeFileSync(
+			join(dir, "a.jsonl"),
+			`${line("2026-12-03T08:44:19.562Z", 100, 1_796_302_887, 16, 1_796_889_687)}\n`,
+		);
+		writeFileSync(
+			join(dir, "b.jsonl"),
+			`${line("2026-12-03T08:44:20.295Z", 98, 1_796_302_888, 15, 1_796_889_688)}\n${premium}\n`,
+		);
+		const rl = recoverCodexLimits(home);
+		expect(rl?.primary?.usedPercent).toBe(100);
+		expect(rl?.secondary?.usedPercent).toBe(16);
+	});
+
+	it("recoverCodexLimits reads every session active in the 5h window, not just the 3 newest files", () => {
+		const home = mkdtempSync(join(tmpdir(), "codex-home-"));
+		const dir = join(home, ".codex", "sessions", "2026", "12", "03");
+		mkdirSync(dir, { recursive: true });
+		const line = (p: number): string =>
+			JSON.stringify({
+				timestamp: "2026-12-03T08:44:00.000Z",
+				type: "event_msg",
+				payload: {
+					type: "token_count",
+					rate_limits: {
+						primary: {
+							used_percent: p,
+							window_minutes: 300,
+							resets_at: 1_796_302_887,
+						},
+						secondary: null,
+						plan_type: "plus",
+					},
+				},
+			});
+		const nowSec = 1_796_300_000;
+		// Five sessions written within the last hour; the highest reading sits in
+		// the OLDEST-modified one (4th/5th by mtime).
+		[97, 98, 96, 100, 95].forEach((pct, i) => {
+			const path = join(dir, `s${i}.jsonl`);
+			writeFileSync(path, `${line(pct)}\n`);
+			const mtime = pct === 100 ? nowSec - 3000 : nowSec - i * 60;
+			utimesSync(path, mtime, mtime);
+		});
+		expect(recoverCodexLimits(home)?.primary?.usedPercent).toBe(100);
+	});
 });
 
 // Coverage for the crash-recovery design (diagnosis §3.2/§3.3): what a sweep

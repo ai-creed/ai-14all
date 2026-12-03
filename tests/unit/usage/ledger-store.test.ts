@@ -108,6 +108,18 @@ describe("ledger-store", () => {
 		expect(loadState(path)?.codexLimits).toBeNull();
 	});
 
+	it("drops a persisted window-less codexLimits (pre-fix 'premium' snapshot) so it cannot outrank recovered readings", () => {
+		const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+		const path = join(dir, "usage-ledger.json");
+		saveState(path, createLedger(), new Map(), {
+			capturedAtMs: 1_796_288_125_861,
+			planType: "plus",
+			primary: null,
+			secondary: null,
+		});
+		expect(loadState(path)?.codexLimits).toBeNull();
+	});
+
 	it("serializeLedger stamps the current version", () => {
 		expect(serializeLedger(createLedger()).version).toBe(LEDGER_VERSION);
 	});

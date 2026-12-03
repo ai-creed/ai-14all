@@ -162,7 +162,11 @@ export function loadState(path: string): {
 	// Best-effort cache; the pre-codexLimits format omits it → null. It refreshes as
 	// soon as the sweep reads a fresh codex rate-limit line.
 	const cl = (raw as { codexLimits?: unknown }).codexLimits;
-	const codexLimits =
+	const parsed =
 		cl && typeof cl === "object" ? (cl as ProviderRateLimits) : null;
+	// A window-less snapshot (saved before such snapshots were filtered) carries
+	// no reading and would outrank the readings recovered from the logs.
+	const codexLimits =
+		parsed && (parsed.primary || parsed.secondary) ? parsed : null;
 	return { ledger, offsets, codexLimits };
 }

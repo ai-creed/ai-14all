@@ -6,6 +6,7 @@ import type {
 	UsageEvent,
 } from "../../shared/models/usage.js";
 import { claudeDriver } from "./providers/claude.js";
+import { mergeCodexLimits } from "./codex-source.js";
 import { codexDriver } from "./providers/codex.js";
 import type { ParseCtx, TelemetryDriver } from "./providers/types.js";
 import { readNewLines } from "./incremental-reader.js";
@@ -241,7 +242,7 @@ export function processCodexFile(
 	processJsonlFile(codexDriver, file, cache, {
 		ingest,
 		onLimits: (_id, rl) => {
-			if (!limits || rl.capturedAtMs >= limits.capturedAtMs) limits = rl;
+			limits = mergeCodexLimits(limits, rl);
 		},
 		onSubtract: () => {},
 		onSealedTruncation: () => {},
@@ -266,7 +267,7 @@ export function scanCodex(
 	let limits: ProviderRateLimits | null = null;
 	for (const file of listJsonlFiles(root)) {
 		const rl = processCodexFile(file, cache, (e) => events.push(e));
-		if (rl && (!limits || rl.capturedAtMs >= limits.capturedAtMs)) limits = rl;
+		if (rl) limits = mergeCodexLimits(limits, rl);
 	}
 	return { events, limits };
 }

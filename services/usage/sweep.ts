@@ -1,6 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import { processInBatches } from "./batch.js";
-import { parseCodexRateLimits } from "./codex-source.js";
+import { mergeCodexLimits, parseCodexRateLimits } from "./codex-source.js";
 import { readNewLines } from "./incremental-reader.js";
 import { codexDriver } from "./providers/codex.js";
 import {
@@ -92,13 +92,8 @@ export async function sweepFiles(
 			state.providersWithData.add(e.provider);
 		},
 		onLimits: (id, rl) => {
-			if (
-				id === "codex" &&
-				(!state.codexLimits ||
-					rl.capturedAtMs >= state.codexLimits.capturedAtMs)
-			) {
-				state.codexLimits = rl;
-			}
+			if (id === "codex")
+				state.codexLimits = mergeCodexLimits(state.codexLimits, rl);
 		},
 		onSubtract: (contrib) => applyContribution(state.ledger, contrib, -1),
 		onSealedTruncation: () => {
@@ -159,13 +154,15 @@ export function loadPersistedState(statePath: string): SweepState {
 }
 
 const LIMITS_TAIL_BYTES = 256_000;
+const LIMITS_RECENT_WINDOW_MS = 5 * 3_600_000;
+const LIMITS_MAX_FILES = 20;
 
 // Recover the latest codex rate-limit reading directly from the logs (newest files
 // first), INDEPENDENT of the incremental read offset. The "Codex limits" gauge
 // reflects the latest known limit, which always lives in the logs — but the sweep
 // only reads NEWLY appended bytes, so after a restart the last rate-limit line is
 // already behind the saved offset and is never re-read. This one-time launch scan
-// of the tail of the few newest codex files restores the gauge WITHOUT re-ingesting
+// of the tail of the recently active codex files restores the gauge WITHOUT re-ingesting
 // any tokens (it parses rate-limit lines only and never touches the ledger/offsets).
 export function recoverCodexLimits(home: string): ProviderRateLimits | null {
 	const files: { path: string; mtime: number }[] = [];
@@ -180,8 +177,12 @@ export function recoverCodexLimits(home: string): ProviderRateLimits | null {
 		}
 	}
 	files.sort((a, b) => b.mtime - a.mtime); // newest first
+	// Concurrent sessions log readings that lag each other, so read every session
+	// active within one 5h window of the newest (at least 3, bounded for launch cost).
+	const cutoff = (files[0]?.mtime ?? 0) - LIMITS_RECENT_WINDOW_MS;
+	const recent = files.filter((f, i) => i < 3 || f.mtime >= cutoff);
 	let best: ProviderRateLimits | null = null;
-	for (const { path } of files.slice(0, 3)) {
+	for (const { path } of recent.slice(0, LIMITS_MAX_FILES)) {
 		let size: number;
 		try {
 			size = statSync(path).size;
@@ -197,7 +198,7 @@ export function recoverCodexLimits(home: string): ProviderRateLimits | null {
 		);
 		for (const line of lines) {
 			const rl = parseCodexRateLimits(line);
-			if (rl && (!best || rl.capturedAtMs > best.capturedAtMs)) best = rl;
+			if (rl) best = mergeCodexLimits(best, rl);
 		}
 	}
 	return best;
