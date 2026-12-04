@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type Ref } from "react";
 
 import { Icon } from "@/components/ui/icon";
+import { CODEX_SAME_WINDOW_TOLERANCE_MS } from "../../../../shared/models/usage.js";
 import { badgeAnnouncement, badgeCopy } from "../logic/codex-alert-format";
 import type { CodexBadge, CodexWindow } from "../logic/codex-limit-alerts";
 
@@ -19,16 +20,28 @@ const MODIFIER: Record<CodexBadge["kind"], string> = {
 	reset: "usage-alert--success",
 };
 
-const badgeKey = (b: CodexBadge) => `${b.window}:${b.kind}`;
+const deadline = (b: CodexBadge) =>
+	b.kind === "reset" ? b.resetAtMs : b.resetsAtMs;
 
-// Announces only badges that just appeared, so acknowledging, dismissing or
-// the reset age ticking over is not read out again.
+// Same window and kind as before, allowing for Codex's reset-time jitter.
+function sameEvent(prev: CodexBadge | undefined, b: CodexBadge): boolean {
+	return (
+		prev?.kind === b.kind &&
+		Math.abs(deadline(prev) - deadline(b)) <= CODEX_SAME_WINDOW_TOLERANCE_MS
+	);
+}
+
+// Announces only badges that just appeared (including a same-kind crossing in
+// a later window), so acknowledging, dismissing or the reset age ticking over
+// is not read out again.
 function useStatusMessage(badges: CodexBadge[]): string {
-	const seen = useRef(new Set<string>());
+	const seen = useRef(new Map<CodexWindow, CodexBadge>());
 	const [message, setMessage] = useState("");
 	useEffect(() => {
-		const fresh = badges.filter((b) => !seen.current.has(badgeKey(b)));
-		seen.current = new Set(badges.map(badgeKey));
+		const fresh = badges.filter(
+			(b) => !sameEvent(seen.current.get(b.window), b),
+		);
+		seen.current = new Map(badges.map((b) => [b.window, b]));
 		if (badges.length === 0) setMessage("");
 		else if (fresh.length > 0)
 			setMessage(fresh.map(badgeAnnouncement).join(". "));

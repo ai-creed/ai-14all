@@ -69,6 +69,39 @@ describe("CodexLimitBadges", () => {
 		expect(status).toHaveTextContent("");
 	});
 
+	it.each(["warning", "limit"] as const)(
+		"announces a same-kind %s in a later window, not reset jitter",
+		(kind) => {
+			const props = {
+				onAcknowledge: vi.fn(),
+				onDismiss: vi.fn(),
+				onOpenDetails: vi.fn(),
+			};
+			const badge = (at: number): CodexBadge =>
+				kind === "warning"
+					? { window: "fiveHour", kind, resetsAtMs: at }
+					: { window: "fiveHour", kind, resetsAtMs: at, acknowledged: false };
+			const view = (at: number) => (
+				<CodexLimitBadges badges={[badge(at)]} nowMs={nowMs} {...props} />
+			);
+			const label = kind === "warning" ? "CODEX 5H 80%" : "CODEX 5H LIMIT";
+			const text = (at: number) =>
+				`${label}, resets ${formatResetClock(at, "fiveHour")}`;
+			const { rerender } = render(view(resetsAtMs));
+			const status = screen.getByRole("status");
+			expect(status).toHaveTextContent(text(resetsAtMs));
+
+			// Jitter within 10 minutes is the same window: no new announcement.
+			rerender(view(resetsAtMs + 600_000));
+			expect(status).toHaveTextContent(text(resetsAtMs));
+
+			const later = resetsAtMs + 5 * 3_600_000;
+			rerender(view(later));
+			expect(screen.getByRole("status")).toBe(status);
+			expect(status).toHaveTextContent(text(later));
+		},
+	);
+
 	it("warning badge: label, meta, dismiss", () => {
 		const { onDismiss, onOpenDetails } = setup([
 			{ window: "fiveHour", kind: "warning", resetsAtMs },
