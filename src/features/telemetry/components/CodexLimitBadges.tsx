@@ -31,20 +31,29 @@ function sameEvent(prev: CodexBadge | undefined, b: CodexBadge): boolean {
 	);
 }
 
+interface StatusMessage {
+	text: string;
+	// Bumped per fresh event so a repeated wording still replaces the node.
+	seq: number;
+}
+
 // Announces only badges that just appeared (including a same-kind crossing in
 // a later window), so acknowledging, dismissing or the reset age ticking over
 // is not read out again.
-function useStatusMessage(badges: CodexBadge[]): string {
+function useStatusMessage(badges: CodexBadge[]): StatusMessage {
 	const seen = useRef(new Map<CodexWindow, CodexBadge>());
-	const [message, setMessage] = useState("");
+	const [message, setMessage] = useState<StatusMessage>({ text: "", seq: 0 });
 	useEffect(() => {
 		const fresh = badges.filter(
 			(b) => !sameEvent(seen.current.get(b.window), b),
 		);
 		seen.current = new Map(badges.map((b) => [b.window, b]));
-		if (badges.length === 0) setMessage("");
+		if (badges.length === 0) setMessage((m) => ({ ...m, text: "" }));
 		else if (fresh.length > 0)
-			setMessage(fresh.map(badgeAnnouncement).join(". "));
+			setMessage((m) => ({
+				text: fresh.map(badgeAnnouncement).join(". "),
+				seq: m.seq + 1,
+			}));
 	}, [badges]);
 	return message;
 }
@@ -113,7 +122,7 @@ export function CodexLimitBadges({
 				</span>
 			)}
 			<span role="status" className="sr-only">
-				{message}
+				{message.text && <span key={message.seq}>{message.text}</span>}
 			</span>
 		</>
 	);

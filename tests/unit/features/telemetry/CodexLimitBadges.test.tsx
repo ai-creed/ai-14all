@@ -102,6 +102,44 @@ describe("CodexLimitBadges", () => {
 		},
 	);
 
+	it.each(["warning", "limit"] as const)(
+		"re-announces a weekly %s in the next week even when the words repeat",
+		(kind) => {
+			const props = {
+				onAcknowledge: vi.fn(),
+				onDismiss: vi.fn(),
+				onOpenDetails: vi.fn(),
+			};
+			const badge = (at: number): CodexBadge =>
+				kind === "warning"
+					? { window: "weekly", kind, resetsAtMs: at }
+					: { window: "weekly", kind, resetsAtMs: at, acknowledged: false };
+			const view = (at: number) => (
+				<CodexLimitBadges badges={[badge(at)]} nowMs={nowMs} {...props} />
+			);
+			const label = kind === "warning" ? "CODEX WEEK 80%" : "CODEX WEEK LIMIT";
+			const text = `${label}, resets ${formatResetClock(resetsAtMs, "weekly")}`;
+			const { rerender } = render(view(resetsAtMs));
+			const status = screen.getByRole("status");
+			const first = status.firstElementChild;
+			expect(first).toHaveTextContent(text);
+
+			// Jitter is the same event: the message node is left alone.
+			rerender(view(resetsAtMs + 600_000));
+			expect(status.firstElementChild).toBe(first);
+
+			const nextWeek = resetsAtMs + 7 * 24 * 3_600_000;
+			expect(formatResetClock(nextWeek, "weekly")).toBe(
+				formatResetClock(resetsAtMs, "weekly"),
+			);
+			rerender(view(nextWeek));
+			expect(screen.getByRole("status")).toBe(status);
+			expect(status.firstElementChild).not.toBe(first);
+			expect(first?.isConnected).toBe(false);
+			expect(status).toHaveTextContent(text);
+		},
+	);
+
 	it("warning badge: label, meta, dismiss", () => {
 		const { onDismiss, onOpenDetails } = setup([
 			{ window: "fiveHour", kind: "warning", resetsAtMs },
