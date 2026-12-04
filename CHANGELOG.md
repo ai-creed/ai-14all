@@ -4,6 +4,19 @@ All notable changes to ai-14all are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0] – 2026-12-04
+
+This release makes the Codex usage limits trustworthy and hard to miss. The 5-hour and weekly gauges report Codex's real readings again, and a badge on the session header's usage strip tells you when either limit is close, when it is reached, and when it has reset, so you stop starting work Codex cannot finish and know when to pick it back up.
+
+### Added
+
+- **Codex limit alerts on the usage strip.** When the Codex 5-hour or weekly limit crosses 80% while the app is running, a warning badge appears beside the usage strip and the strip pulses until you dismiss it. At 100% a limit badge appears with its reset time; it cannot be dismissed while Codex is blocked, and ✓ acknowledges it and stops the pulse. When the window resets, the badge turns into "reset 12m ago", counting up live, so you know you can continue. A weekly limit hides the 5-hour badges, since nothing can run until the week resets. Levels already exceeded at launch do not alert. Alerts are announced to screen readers, the pulse respects reduced motion, and they behave the same on macOS and Windows. Turn them off in Settings › Usage › Codex limit alerts (on by default).
+
+### Fixed
+
+- **The Codex limit gauges no longer drop to 0%.** Codex CLI 0.164 logs an extra rate-limit event with no 5-hour or weekly reading; it was taken as the newest reading and zeroed both gauges, and it was persisted, so it survived restarts. Window-less events are now ignored, and a saved one is discarded on load.
+- **The gauges show the highest reading across concurrent Codex sessions.** Parallel sessions log readings that lag one another, so the gauge could jump back to an older, lower value. Readings for the same window now keep the maximum, a newer window still replaces an older one, and on launch the app reads every session from the last 5 hours instead of only the three newest.
+
 ## [1.10.0] – 2026-12-02
 
 This release lets you see what ai-14all's own memory is doing: a memory view in insights records the app's footprint from launch to now, breaks it down by process and by terminal, and flags leaks and abnormal growth with a quiet badge and a log agents can read. Code navigation gains Find References and method-aware definitions, terminal scrollback now survives every remount, and the selected terminal is marked by its header instead of a coloured border.
