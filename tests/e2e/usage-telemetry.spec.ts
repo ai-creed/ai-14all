@@ -513,15 +513,17 @@ test.describe.serial("usage telemetry — Codex limit alerts", () => {
 
 		const strip = page.locator(".usage-strip");
 		const group = page.getByRole("group", { name: "Codex limit alerts" });
+		const announced = strip.getByRole("status");
 		await expect(strip).toBeVisible({ timeout: 30_000 });
 		await expect(group).toHaveCount(0);
 
 		// Warning crossing.
 		appendReading(85, R5);
-		await expect(strip.getByText("CODEX 5H 80%")).toBeVisible({
+		await expect(strip.getByText("CODEX 5H 80%", { exact: true })).toBeVisible({
 			timeout: 20_000,
 		});
 		await expect(strip).toHaveAttribute("data-limit-alert", "warning");
+		await expect(announced).toHaveText(/^CODEX 5H 80%, resets /);
 
 		// Limit crossing replaces the warning badge.
 		appendReading(100, R5);
@@ -532,6 +534,7 @@ test.describe.serial("usage telemetry — Codex limit alerts", () => {
 		await expect(
 			page.getByRole("button", { name: "Dismiss CODEX 5H 80%" }),
 		).toHaveCount(0);
+		await expect(announced).toHaveText(/^CODEX 5H LIMIT, resets /);
 
 		// Acknowledge silences the ring but keeps the badge.
 		await page
@@ -548,6 +551,7 @@ test.describe.serial("usage telemetry — Codex limit alerts", () => {
 		await expect(group.getByText("reset just now")).toBeVisible({
 			timeout: 20_000,
 		});
+		await expect(announced).toHaveText("CODEX 5H reset");
 		await page.getByRole("button", { name: "Dismiss CODEX 5H reset" }).click();
 		await expect(group).toHaveCount(0);
 
