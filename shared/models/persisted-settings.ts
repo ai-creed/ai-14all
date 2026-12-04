@@ -64,6 +64,7 @@ export const PersistedSettingsV1Schema = z.object({
 	usageTelemetry: UsageTelemetrySettingsSchema.default({
 		enabled: true,
 		includeUntracked: false,
+		codexLimitAlerts: true,
 		chipRange: "week",
 		insights: { enabled: true, noticeShown: false },
 	}),
@@ -100,6 +101,7 @@ const UsageTelemetryPatchSchema = z.object({
 	enabled: z.boolean().optional(),
 	includeUntracked: z.boolean().optional(),
 	chipRange: z.enum(["week", "month"]).optional(),
+	codexLimitAlerts: z.boolean().optional(),
 	insights: InsightsPatchSchema.optional(),
 });
 

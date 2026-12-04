@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import type { UsageSnapshot } from "../../../shared/models/usage.js";
+import { useSettings } from "../../app/hooks/use-settings.js";
+import { CodexLimitBadges } from "./components/CodexLimitBadges.js";
+import { useCodexLimitAlerts } from "./hooks/use-codex-limit-alerts.js";
 import { formatTokens, formatUsd } from "./format.js";
 import { UsageChart } from "./UsageChart.js";
 import { UsagePopover } from "./UsagePopover.js";
@@ -20,12 +23,21 @@ export function UsageStrip({
 }) {
 	const [open, setOpen] = useState(false);
 	const caretRef = useRef<HTMLButtonElement>(null);
+	const badgesRef = useRef<HTMLSpanElement>(null);
+	const { settings } = useSettings();
+	const alertsEnabled =
+		settings.usageTelemetry.enabled && settings.usageTelemetry.codexLimitAlerts;
+	const alerts = useCodexLimitAlerts(snapshot, alertsEnabled);
 	const popoverRef = useRef<HTMLDivElement>(null);
 	useEffect(() => {
 		if (!open) return;
 		const onDown = (e: MouseEvent) => {
 			const t = e.target as Node;
-			if (caretRef.current?.contains(t) || popoverRef.current?.contains(t))
+			if (
+				caretRef.current?.contains(t) ||
+				badgesRef.current?.contains(t) ||
+				popoverRef.current?.contains(t)
+			)
 				return;
 			setOpen(false);
 		};
@@ -45,7 +57,7 @@ export function UsageStrip({
 	const totalTokens = scope.totalTokens;
 	const totalCost = scope.cost.total;
 	return (
-		<div className="usage-strip">
+		<div className="usage-strip" data-limit-alert={alerts.ring ?? undefined}>
 			<span className="usage-range" role="group" aria-label="range">
 				<button
 					className={chipRange === "week" ? "on" : ""}
@@ -74,6 +86,14 @@ export function UsageStrip({
 				<span className="usage-figure-tok">{formatTokens(totalTokens)}</span>
 				<span className="usage-figure-cost">~{formatUsd(totalCost)}</span>
 			</span>
+			<CodexLimitBadges
+				badges={alerts.badges}
+				nowMs={alerts.nowMs}
+				onAcknowledge={alerts.acknowledge}
+				onDismiss={alerts.dismiss}
+				onOpenDetails={() => setOpen(true)}
+				rootRef={badgesRef}
+			/>
 			<button
 				ref={caretRef}
 				className="usage-caret"

@@ -18,6 +18,7 @@ import {
 	type Page,
 } from "@playwright/test";
 import {
+	appendFileSync,
 	mkdirSync,
 	mkdtempSync,
 	realpathSync,
@@ -393,5 +394,265 @@ test.describe.serial("usage telemetry — real hax-store scan", () => {
 		// The fixture's 2.2M billable ezio tokens came through the REAL pipeline.
 		await expect(page.locator(".usage-prov--ezio")).toBeVisible();
 		await expect(page.getByText(/2\.2\s?M|2,200,000/).first()).toBeVisible();
+	});
+});
+
+// Codex limit alerts: fixture Codex rollout logs under a temp HOME drive the
+// real worker (recursive fs.watch -> sweep -> snapshot.codexLimits), so the
+// whole path from log line to badge is exercised.
+test.describe.serial("usage telemetry — Codex limit alerts", () => {
+	let app: ElectronApplication | undefined;
+	let page: Page;
+	let testRepo: TestRepo;
+	let stateDir: string;
+	let tempHome: string;
+	let logPath: string;
+
+	const nowSec = Math.floor(Date.now() / 1000);
+	const R5 = nowSec + 2 * 3600;
+	const RW = nowSec + 3 * 86_400;
+
+	const appendReading = (
+		primaryPercent: number,
+		primaryResetsAt: number,
+		secondaryPercent = 10,
+	) => {
+		appendFileSync(
+			logPath,
+			`${JSON.stringify({
+				timestamp: new Date().toISOString(),
+				type: "event_msg",
+				payload: {
+					type: "token_count",
+					info: {
+						last_token_usage: {
+							input_tokens: 100,
+							cached_input_tokens: 0,
+							output_tokens: 10,
+							reasoning_output_tokens: 0,
+							total_tokens: 110,
+						},
+					},
+					rate_limits: {
+						plan_type: "plus",
+						primary: {
+							used_percent: primaryPercent,
+							window_minutes: 300,
+							resets_at: primaryResetsAt,
+						},
+						secondary: {
+							used_percent: secondaryPercent,
+							window_minutes: 10080,
+							resets_at: RW,
+						},
+					},
+				},
+			})}\n`,
+		);
+	};
+
+	test.beforeAll(async () => {
+		testRepo = createTestRepo();
+		stateDir = realpathSync(
+			mkdtempSync(join(tmpdir(), "ai14-codex-alert-state-")),
+		);
+		tempHome = realpathSync(
+			mkdtempSync(join(tmpdir(), "ai14-codex-alert-home-")),
+		);
+		// Create the full roots tree before launch so the worker's watcher attaches.
+		const dayDir = join(tempHome, ".codex", "sessions", "2026", "12", "03");
+		mkdirSync(dayDir, { recursive: true });
+		logPath = join(dayDir, "rollout-2026-12-03T08-00-00-e2e.jsonl");
+		writeFileSync(
+			logPath,
+			`${JSON.stringify({
+				type: "session_meta",
+				payload: { cwd: testRepo.repoPath },
+			})}\n`,
+		);
+		appendReading(50, R5);
+
+		app = await electron.launch({
+			args: ["out/main/index.js"],
+			env: {
+				...process.env,
+				AI14ALL_E2E: "1",
+				AI14ALL_E2E_PICK_PATH: testRepo.repoPath,
+				AI14ALL_WORKSPACE_STATE_PATH: join(stateDir, "workspace-state.json"),
+				AI14ALL_USER_DATA_PATH: join(stateDir, "user-data"),
+				HOME: tempHome,
+				ZDOTDIR: join(tempHome, ".zdotdir"),
+				XDG_CONFIG_HOME: join(tempHome, ".config"),
+			},
+		});
+		page = await app.firstWindow({ timeout: 60_000 });
+		page.setDefaultTimeout(60_000);
+	}, 90_000);
+
+	test.afterAll(async () => {
+		try {
+			await closeApp(app);
+		} finally {
+			rmSync(stateDir, { recursive: true, force: true });
+			rmSync(tempHome, { recursive: true, force: true });
+			testRepo?.cleanup();
+		}
+	});
+
+	test("crossings, acknowledge, window reset and the setting gate", async () => {
+		test.setTimeout(240_000);
+		await page.getByRole("button", { name: "Browse" }).click();
+		await page.getByRole("button", { name: "Load" }).click();
+		const worktreeNav = page.getByRole("navigation", {
+			name: "Worktree sessions",
+		});
+		await expect(
+			worktreeNav.getByRole("button", { name: /feature-a/i }),
+		).toBeVisible({ timeout: 15_000 });
+		await worktreeNav.getByRole("button", { name: /feature-a/i }).click();
+
+		const strip = page.locator(".usage-strip");
+		const group = page.getByRole("group", { name: "Codex limit alerts" });
+		const announced = strip.getByRole("status");
+		await expect(strip).toBeVisible({ timeout: 30_000 });
+		await expect(group).toHaveCount(0);
+
+		// Warning crossing.
+		appendReading(85, R5);
+		await expect(strip.getByText("CODEX 5H 80%", { exact: true })).toBeVisible({
+			timeout: 20_000,
+		});
+		await expect(strip).toHaveAttribute("data-limit-alert", "warning");
+		await expect(announced).toHaveText(/^CODEX 5H 80%, resets /);
+
+		// Limit crossing replaces the warning badge.
+		appendReading(100, R5);
+		await expect(
+			page.getByRole("button", { name: "Acknowledge CODEX 5H LIMIT" }),
+		).toBeVisible({ timeout: 20_000 });
+		await expect(strip).toHaveAttribute("data-limit-alert", "danger");
+		await expect(
+			page.getByRole("button", { name: "Dismiss CODEX 5H 80%" }),
+		).toHaveCount(0);
+		await expect(announced).toHaveText(/^CODEX 5H LIMIT, resets /);
+
+		// Acknowledge silences the ring but keeps the badge.
+		await page
+			.getByRole("button", { name: "Acknowledge CODEX 5H LIMIT" })
+			.click();
+		await expect(strip).not.toHaveAttribute("data-limit-alert", /.+/);
+		await expect(group.getByText("CODEX 5H LIMIT")).toBeVisible();
+
+		// A later window means the limit reset.
+		appendReading(5, R5 + 5 * 3600);
+		await expect(group.getByText("CODEX 5H", { exact: true })).toBeVisible({
+			timeout: 20_000,
+		});
+		await expect(group.getByText("reset just now")).toBeVisible({
+			timeout: 20_000,
+		});
+		await expect(announced).toHaveText("CODEX 5H reset");
+		await page.getByRole("button", { name: "Dismiss CODEX 5H reset" }).click();
+		await expect(group).toHaveCount(0);
+
+		// New window hits the limit again.
+		appendReading(100, R5 + 5 * 3600);
+		await expect(group.getByText("CODEX 5H LIMIT")).toBeVisible({
+			timeout: 20_000,
+		});
+
+		// Disabling the setting clears badges and ring.
+		await page.getByRole("button", { name: "Settings", exact: true }).click();
+		const settingsDialog = page.getByTestId("settings-dialog");
+		const toggle = settingsDialog.getByRole("checkbox", {
+			name: "Codex limit alerts",
+		});
+		await toggle.uncheck();
+		await settingsDialog.getByRole("button", { name: "Close" }).click();
+		await expect(group).toHaveCount(0);
+		await expect(strip).not.toHaveAttribute("data-limit-alert", /.+/);
+
+		// Re-enabling starts from a fresh baseline: no replay of the standing limit.
+		await page.getByRole("button", { name: "Settings", exact: true }).click();
+		await toggle.check();
+		await settingsDialog.getByRole("button", { name: "Close" }).click();
+		// First post-enable snapshot becomes the baseline (5h 100, week 10). Each
+		// append adds tokens, so a changed strip text proves that snapshot landed
+		// before the next append can be coalesced into it.
+		const beforeBaseline = await strip.innerText();
+		appendReading(100, R5 + 5 * 3600, 10);
+		await expect
+			.poll(async () => strip.innerText(), { timeout: 20_000 })
+			.not.toBe(beforeBaseline);
+		// A real weekly crossing proves the post-enable snapshots were reduced.
+		appendReading(100, R5 + 5 * 3600, 85);
+		await expect(
+			page.getByRole("button", { name: "Dismiss CODEX WEEK 80%" }),
+		).toBeVisible({ timeout: 20_000 });
+		// The standing 5h limit from before the disable is not replayed.
+		await expect(
+			page.getByRole("button", { name: "Acknowledge CODEX 5H LIMIT" }),
+		).toHaveCount(0);
+		await expect(group.getByText("CODEX 5H LIMIT")).toHaveCount(0);
+
+		// A new 5h window at its limit alongside the weekly warning: two badges
+		// shrink to glyph + short label, never collapsing the session identity
+		// or the range toggle.
+		appendReading(100, R5 + 10 * 3600, 85);
+		await expect(group.getByText("CODEX 5H LIMIT")).toBeVisible({
+			timeout: 20_000,
+		});
+		await expect(group.getByText("CODEX WEEK 80%")).toBeVisible();
+		const chipBar = page.locator(".shell-chip-bar");
+		const rangeW = strip
+			.getByRole("group", { name: "range" })
+			.getByRole("button", { name: "W", exact: true });
+		for (const width of [1280, 1500]) {
+			await app!.evaluate(({ BrowserWindow }, w) => {
+				BrowserWindow.getAllWindows()[0]?.setSize(w, 900);
+			}, width);
+			await expect
+				.poll(() => page.evaluate(() => window.outerWidth))
+				.toBe(width);
+			for (const part of ["title", "branch"]) {
+				const el = chipBar.locator(`.shell-chip-bar__${part}`);
+				const size = await el.evaluate((e) => ({
+					client: e.clientWidth,
+					scroll: e.scrollWidth,
+				}));
+				// At 1500 there is room for the full identity; at 1280 two badge
+				// floors leave less, so identity ellipsizes but stays readable.
+				if (width >= 1500)
+					expect(
+						size.scroll,
+						`${part} truncated at ${width}px`,
+					).toBeLessThanOrEqual(size.client);
+				else
+					expect(size.client, `${part} at ${width}px`).toBeGreaterThanOrEqual(
+						24,
+					);
+			}
+			// The toggle's box clips its buttons (overflow: hidden), so compare
+			// the visible group width with the W button's natural width.
+			await expect(rangeW).toBeVisible();
+			const rangeGroup = await strip
+				.getByRole("group", { name: "range" })
+				.boundingBox();
+			const wButton = await rangeW.boundingBox();
+			expect(
+				rangeGroup!.x + rangeGroup!.width,
+				`W toggle clipped at ${width}px`,
+			).toBeGreaterThanOrEqual(wButton!.x + Math.max(wButton!.width, 14));
+			const bar = await chipBar.boundingBox();
+			const note = await page
+				.getByRole("button", { name: "Open note" })
+				.boundingBox();
+			expect(note!.x + note!.width).toBeLessThanOrEqual(bar!.x + bar!.width);
+			const alerts = await group.boundingBox();
+			const commands = await page
+				.getByRole("button", { name: "Open command palette" })
+				.boundingBox();
+			expect(alerts!.x + alerts!.width).toBeLessThanOrEqual(commands!.x);
+		}
 	});
 });
