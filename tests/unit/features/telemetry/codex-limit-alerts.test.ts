@@ -427,21 +427,53 @@ describe("codex limit alerts", () => {
 
 	it("jitter tolerance is inclusive at 10 minutes", () => {
 		const same = run([
-			reading(gauge(50, T + H)),
+			reading(gauge(85, T + H)),
 			reading(gauge(85, T + H + 600_000)),
 		]);
-		expect(selectCodexBadges(same)).toEqual([
-			{ window: "fiveHour", kind: "warning", resetsAtMs: T + H + 600_000 },
-		]);
-		expect(selectRingLevel(same)).toBe("warning");
+		expect(selectCodexBadges(same)).toEqual([]);
+		expect(selectRingLevel(same)).toBeNull();
 		const next = run([
-			reading(gauge(50, T + H)),
+			reading(gauge(85, T + H)),
 			reading(gauge(85, T + H + 600_001)),
 		]);
 		expect(selectCodexBadges(next)).toEqual([
 			{ window: "fiveHour", kind: "warning", resetsAtMs: T + H + 600_001 },
 		]);
 		expect(selectRingLevel(next)).toBe("warning");
+	});
+
+	it("same-window jitter moves the reset deadline to the accepted reading", () => {
+		const later = T + H + 600_000;
+		let s = run([reading(gauge(50, T + H)), reading(gauge(100, later))]);
+		expect(selectCodexBadges(s)).toEqual([
+			{
+				window: "fiveHour",
+				kind: "limit",
+				resetsAtMs: later,
+				acknowledged: false,
+			},
+		]);
+		expect(nextResetDueMs(s)).toBe(later);
+		s = run([tick(T + H)], s);
+		expect(selectCodexBadges(s)[0]?.kind).toBe("limit");
+		expect(selectRingLevel(s)).toBe("danger");
+		s = run([tick(later)], s);
+		expect(selectCodexBadges(s)).toEqual([
+			{ window: "fiveHour", kind: "reset", resetAtMs: later },
+		]);
+	});
+
+	it("same-window jitter without a crossing updates the shown deadline", () => {
+		const later = T + H + 300_000;
+		const s = run([
+			reading(gauge(50, T + H)),
+			reading(gauge(85, T + H)),
+			reading(gauge(90, later)),
+		]);
+		expect(selectCodexBadges(s)).toEqual([
+			{ window: "fiveHour", kind: "warning", resetsAtMs: later },
+		]);
+		expect(nextResetDueMs(s)).toBe(later);
 	});
 
 	it("disabled state ignores readings and ticks", () => {

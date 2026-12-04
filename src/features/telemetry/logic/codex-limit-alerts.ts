@@ -114,13 +114,20 @@ function applyReading(
 	const r0 = track.resetsAtMs;
 	if (Math.abs(r.resetsAtMs - r0) <= CODEX_SAME_WINDOW_TOLERANCE_MS) {
 		if (track.expired) return slot;
+		// Follow the reported deadline so the badge and the reset timer agree.
+		const held = slot.badge;
+		const badge =
+			held && held.kind !== "reset"
+				? { ...held, resetsAtMs: r.resetsAtMs }
+				: held;
 		return {
 			track: {
 				...track,
 				percent: Math.max(track.percent, r.percent),
+				resetsAtMs: r.resetsAtMs,
 				observedLimit: track.observedLimit || r.percent >= 100,
 			},
-			badge: crossing(slot.badge, window, track.percent, r),
+			badge: crossing(badge, window, track.percent, r),
 		};
 	}
 	if (r.resetsAtMs < r0) return slot;
