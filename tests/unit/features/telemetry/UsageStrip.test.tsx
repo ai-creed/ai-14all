@@ -192,13 +192,15 @@ describe("UsageStrip live toggles", () => {
 			await user.click(screen.getByRole("checkbox", { name: label }));
 			expect(alerts()).toBeNull();
 
-			rerender(tree(snap(50, T + 8 * H)));
+			// Above threshold in a later window: a fresh baseline stays silent,
+			// whereas consuming the cached reading would make this a crossing.
+			rerender(tree(snap(85, T + 8 * H)));
 			expect(alerts()).toBeNull();
 
-			rerender(tree(snap(85, T + 8 * H)));
+			rerender(tree(snap(100, T + 8 * H)));
 			expect(
 				screen.getByRole("button", {
-					name: "Dismiss CODEX 5H 80%",
+					name: "Acknowledge CODEX 5H LIMIT",
 					hidden: true,
 				}),
 			).toBeVisible();

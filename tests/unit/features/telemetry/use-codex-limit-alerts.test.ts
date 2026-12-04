@@ -90,8 +90,12 @@ describe("useCodexLimitAlerts", () => {
 		expect(result.current.badges).toEqual([]);
 		rerender({ s: s100, e: true });
 		expect(result.current.badges).toEqual([]);
-		rerender({ s: snap(gauge(100, T + 2 * H)), e: true });
+		// Later-window 85%: silent as a fresh baseline, a crossing if the
+		// cached s100 had been consumed on re-enable.
+		rerender({ s: snap(gauge(85, T + 8 * H)), e: true });
 		expect(result.current.badges).toEqual([]);
+		rerender({ s: snap(gauge(100, T + 8 * H)), e: true });
+		expect(result.current.badges[0]?.kind).toBe("limit");
 		rerender({ s: s100, e: false });
 		expect(vi.getTimerCount()).toBe(0);
 	});
