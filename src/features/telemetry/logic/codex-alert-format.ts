@@ -70,3 +70,10 @@ export function badgeCopy(
 			};
 	}
 }
+
+// Screen-reader status text for a newly shown badge; a reset leaves out its
+// age so the message stays fixed while the badge ages.
+export function badgeAnnouncement(b: CodexBadge): string {
+	const { label, meta } = badgeCopy(b, 0);
+	return b.kind === "reset" ? `${label} reset` : `${label}, ${meta}`;
+}

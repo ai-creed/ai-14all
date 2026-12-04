@@ -20,9 +20,53 @@ function setup(badges: CodexBadge[]) {
 }
 
 describe("CodexLimitBadges", () => {
-	it("renders nothing for no badges", () => {
-		const { container } = setup([]);
-		expect(container).toBeEmptyDOMElement();
+	it("renders no group for no badges, only an empty status region", () => {
+		setup([]);
+		expect(screen.queryByRole("group")).toBeNull();
+		expect(screen.getByRole("status")).toHaveTextContent("");
+	});
+
+	it("announces new warning, limit and reset states, not age ticks or acks", () => {
+		const props = {
+			onAcknowledge: vi.fn(),
+			onDismiss: vi.fn(),
+			onOpenDetails: vi.fn(),
+		};
+		const at = (badges: CodexBadge[], now = nowMs) => (
+			<CodexLimitBadges badges={badges} nowMs={now} {...props} />
+		);
+		const meta = `resets ${formatResetClock(resetsAtMs, "fiveHour")}`;
+		const { rerender } = render(at([]));
+		const status = screen.getByRole("status");
+		expect(status).toHaveTextContent("");
+
+		rerender(at([{ window: "fiveHour", kind: "warning", resetsAtMs }]));
+		expect(status).toHaveTextContent(`CODEX 5H 80%, ${meta}`);
+
+		const limit: CodexBadge = {
+			window: "fiveHour",
+			kind: "limit",
+			resetsAtMs,
+			acknowledged: false,
+		};
+		rerender(at([limit]));
+		expect(status).toHaveTextContent(`CODEX 5H LIMIT, ${meta}`);
+		rerender(at([{ ...limit, acknowledged: true }]));
+		expect(status).toHaveTextContent(`CODEX 5H LIMIT, ${meta}`);
+
+		const reset: CodexBadge = {
+			window: "fiveHour",
+			kind: "reset",
+			resetAtMs: nowMs,
+		};
+		rerender(at([reset]));
+		expect(status).toHaveTextContent("CODEX 5H reset");
+		rerender(at([reset], nowMs + 12 * 60_000));
+		expect(status).toHaveTextContent("CODEX 5H reset");
+		expect(screen.getByRole("status")).toBe(status);
+
+		rerender(at([]));
+		expect(status).toHaveTextContent("");
 	});
 
 	it("warning badge: label, meta, dismiss", () => {
